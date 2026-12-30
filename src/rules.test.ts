@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  boutHasMaterialProgress,
   createBout,
   endPeriod,
   finishBout,
@@ -149,5 +150,16 @@ describe("folkstyle scoring", () => {
     match = scorePenalty(match, "green", "illegal", 2_100);
     match = scorePenalty(match, "green", "roughness", 2_200);
     assert.deepEqual(scores(match), { green: 0, red: 4 });
+  });
+
+  it("detects material progress for back-to-setup warnings", () => {
+    let match = bout();
+    assert.equal(boutHasMaterialProgress(match), false);
+    match = scoreMove(match, "green", "takedown", 2_000);
+    assert.equal(boutHasMaterialProgress(match), true);
+    match = bout();
+    match = setRunning(match, true, 0);
+    match = syncClock(match, 5_000);
+    assert.equal(boutHasMaterialProgress(match), true);
   });
 });

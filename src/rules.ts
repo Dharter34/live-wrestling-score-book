@@ -244,6 +244,22 @@ export function currentPeriod(bout: Bout): PeriodSpec {
   return bout.periods[bout.periodIndex];
 }
 
+/** True when undoing the live bout would discard scored action, clock/medical use, or riding time. */
+export function boutHasMaterialProgress(bout: Bout): boolean {
+  const period = currentPeriod(bout);
+  if (bout.periodIndex > 0) return true;
+  if (bout.remainingMs < period.durationMs) return true;
+  if (bout.actions.length > 0) return true;
+  if (bout.ridingGreenMs > 0 || bout.ridingRedMs > 0) return true;
+  if (bout.injuryRemainingMs.green < INJURY_LIMIT_MS || bout.injuryRemainingMs.red < INJURY_LIMIT_MS) {
+    return true;
+  }
+  if (bout.bloodRemainingMs.green < BLOOD_LIMIT_MS || bout.bloodRemainingMs.red < BLOOD_LIMIT_MS) {
+    return true;
+  }
+  return false;
+}
+
 export function scores(bout: Bout): Record<Side, number> {
   const total = { green: 0, red: 0 };
   for (const action of bout.actions) {

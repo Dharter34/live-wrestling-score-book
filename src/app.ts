@@ -1,5 +1,6 @@
 import {
   WEIGHTS,
+  boutHasMaterialProgress,
   confirmPending,
   createBout,
   currentPeriod,
@@ -11,6 +12,7 @@ import {
   leader,
   medicalClockLabel,
   nearFallChoices,
+  otherSide,
   periodNotation,
   recordPin,
   ridingAdvantage,
@@ -31,6 +33,7 @@ import {
   type BookEntry,
   type Bout,
   type PenaltyType,
+  type PeriodSpec,
   type Position,
   type Ruleset,
   type Side,
@@ -46,6 +49,7 @@ import {
   rosterPickLabel,
   updateRosterWrestler,
   wrestlersOnTeam,
+  type RosterState,
   type RosterWrestler,
 } from "./roster.ts";
 import {
@@ -103,9 +107,52 @@ export function mount(root: HTMLElement): void {
   let rosterEditId: string | null = null;
   let rosterForm = { name: "", weight: "", teamIndex: 0 as 0 | 1 };
   let rosterReturnView: View = "home";
+  let choiceChooser: Side | null = null;
+  let choiceDeferred = false;
+  /** Wrestler designated to have period-2 choice (before any defer); period 3 goes to the other. */
+  let period2DesignatedChooser: Side | null = null;
   let raf = 0;
 
   if (bout?.status === "live") view = "live";
+
+  const openChoiceSheet = () => {
+    sheet = { kind: "choice" };
+    choiceDeferred = false;
+    if (!bout) {
+      choiceChooser = null;
+      return;
+    }
+    const period = currentPeriod(bout);
+    if (period.id === "p3" && period2DesignatedChooser) {
+      choiceChooser = otherSide(period2DesignatedChooser);
+    } else if (period.id === "p2" || period.kind === "tiebreak") {
+      choiceChooser = null;
+    } else {
+      choiceChooser = null;
+    }
+  };
+
+  const returnLiveToSetup = () => {
+    if (!bout) return;
+    roster = loadRoster();
+    const live = syncBout(bout, now());
+    if (boutHasMaterialProgress(live)) {
+      const ok = window.confirm(
+        "Going back clears this live bout and returns to bout setup so you can fix the wrestlers or weight. Scores and clock on this bout will be lost. The session scorebook is not changed. Continue?",
+      );
+      if (!ok) return;
+    }
+    draft = boutToSetupDraft(live, roster);
+    bout = null;
+    undo = [];
+    sheet = null;
+    choiceChooser = null;
+    choiceDeferred = false;
+    period2DesignatedChooser = null;
+    view = "setup";
+    persist();
+    render();
+  };
 
   const persist = () => {
     saveCurrent(bout && bout.status === "live" ? bout : null);
@@ -370,6 +417,9 @@ export function mount(root: HTMLElement): void {
       saveRuleset(draft.ruleset);
       bout = createBout(draftBout());
       undo = [];
+      period2DesignatedChooser = null;
+      choiceChooser = null;
+      choiceDeferred = false;
       view = "live";
       sheet = null;
       persist();
@@ -587,9 +637,10 @@ export function mount(root: HTMLElement): void {
     const wrap = document.createElement("div");
     wrap.className = "board";
     wrap.innerHTML = `
-      <header class="topbar">
+      <header class="topbar topbar-live">
         <button type="button" class="btn ghost" data-home>Book</button>
-        <span class="muted">${esc(live.weight)} · ${esc(rulesetLabel(live.ruleset))}</span>
+        <button type="button" class="btn ghost" data-setup-back>Back</button>
+        <span class="muted topbar-meta">${esc(live.weight)} · ${esc(rulesetLabel(live.ruleset))}</span>
         <button type="button" class="btn ghost" data-undo ${undo.length ? "" : "disabled"}>Undo</button>
       </header>
       <div class="names">
@@ -630,7 +681,7 @@ export function mount(root: HTMLElement): void {
       const next = endPeriod(synced, now());
       commit(next, false);
       if (next.status === "live") {
-        sheet = { kind: "choice" };
+        openChoiceSheet();
         render();
       }
     }));
@@ -645,6 +696,12 @@ export function mount(root: HTMLElement): void {
 
     const pos = document.createElement("div");
     pos.className = "pos";
+    if (periodChoiceSheetAvailable(period)) {
+      pos.append(button("Wrestler's choice", "", () => {
+        openChoiceSheet();
+        render();
+      }));
+    }
     pos.append(posButton("Neutral", "neutral", live.position));
     pos.append(posButton("Green top", "green", live.position));
     pos.append(posButton("Red top", "red", live.position));
@@ -662,6 +719,7 @@ export function mount(root: HTMLElement): void {
       persist();
       render();
     });
+    wrap.querySelector("[data-setup-back]")?.addEventListener("click", () => returnLiveToSetup());
     wrap.querySelector("[data-undo]")?.addEventListener("click", () => {
       const previous = undo.pop();
       if (!previous) return;
@@ -781,14 +839,14 @@ export function mount(root: HTMLElement): void {
         if (!bout) return;
         const synced = syncBout(bout, now());
         if (currentPeriod(synced).kind === "ultimate" && synced.position === "neutral" && !leader(synced)) {
-          sheet = { kind: "choice" };
+          openChoiceSheet();
           render();
           return;
         }
         const next = endPeriod(synced, now());
         commit(next, false);
         if (next.status === "live") {
-          sheet = { kind: "choice" };
+          openChoiceSheet();
           render();
         }
       }));
@@ -894,19 +952,56 @@ export function mount(root: HTMLElement): void {
       }
     } else if (sheet?.kind === "choice") {
       const period = currentPeriod(live);
-      panel.innerHTML = `<h2>${esc(period.label)}</h2><p class="muted">Choose the starting position for this period.</p>`;
+      const allowsNeutral = period.kind === "regulation" || period.kind === "sudden";
+      const allowsDefer = period.id === "p2" || period.id === "p3" || period.kind === "tiebreak";
+      const needsChooserPick =
+        choiceChooser == null &&
+        (period.id === "p2" || period.id === "p3" || period.kind === "tiebreak");
+
       const start = (position: Position) => {
         if (!bout) return;
         sheet = null;
+        choiceChooser = null;
+        choiceDeferred = false;
         commit(setPosition(syncBout(bout, now()), position), false);
       };
+
+      panel.innerHTML = `<h2>${esc(period.label)}</h2>`;
+
       if (period.kind === "ultimate") {
-        panel.innerHTML = `<h2>${esc(period.label)}</h2><p class="muted">The offensive wrestler starts on top. If nobody scores, that wrestler wins by riding the period out.</p>`;
-      } else if (period.kind === "regulation" || period.kind === "sudden") {
-        panel.append(button("Neutral", "block", () => start("neutral")));
+        panel.innerHTML += `<p class="muted">The offensive wrestler starts on top. If nobody scores, that wrestler wins by riding the period out.</p>`;
+        panel.append(button(`${live.green.name} on top`, "block", () => start("green")));
+        panel.append(button(`${live.red.name} on top`, "block", () => start("red")));
+      } else if (needsChooserPick) {
+        panel.innerHTML += `<p class="muted">Tap the wrestler who has the choice for this period.</p>`;
+        const pickChooser = (side: Side) => {
+          choiceChooser = side;
+          if (period.id === "p2") period2DesignatedChooser = side;
+          render();
+        };
+        panel.append(button(live.green.name, "block", () => pickChooser("green")));
+        panel.append(button(live.red.name, "block", () => pickChooser("red")));
+      } else {
+        const chooser = choiceChooser ?? "green";
+        panel.innerHTML += `<p class="choice-heading"><strong class="${chooser}-text">${esc(sideName(live, chooser))}</strong> has the choice</p>`;
+        if (choiceDeferred) {
+          const deferredNote = document.createElement("p");
+          deferredNote.className = "muted";
+          deferredNote.textContent = `${sideName(live, chooser)} chooses after the defer.`;
+          panel.append(deferredNote);
+        }
+        if (allowsDefer && !choiceDeferred && choiceChooser) {
+          panel.append(button("Defer", "block", () => {
+            if (!choiceChooser) return;
+            choiceChooser = otherSide(choiceChooser);
+            choiceDeferred = true;
+            render();
+          }));
+        }
+        if (allowsNeutral) panel.append(button("Neutral", "block", () => start("neutral")));
+        panel.append(button(`${live.green.name} on top`, "block", () => start("green")));
+        panel.append(button(`${live.red.name} on top`, "block", () => start("red")));
       }
-      panel.append(button(`${live.green.name} on top`, "block", () => start("green")));
-      panel.append(button(`${live.red.name} on top`, "block", () => start("red")));
     } else if (sheet?.kind === "end") {
       panel.innerHTML = `<h2>End match</h2>`;
       const finish = (winner: Side, winType: WinType) => {
@@ -1131,4 +1226,34 @@ function resultWord(bout: Bout): string {
   if (gap >= 15) return "technical fall";
   if (gap >= 8) return "major decision";
   return "decision";
+}
+
+function periodChoiceSheetAvailable(period: PeriodSpec): boolean {
+  return period.id === "p2" || period.id === "p3" || period.kind === "tiebreak";
+}
+
+function rosterPickIdForWrestler(roster: RosterState, name: string, team: string): string {
+  const exact = roster.wrestlers.find((w) => w.name === name && w.team === team);
+  if (exact) return exact.id;
+  const byName = roster.wrestlers.find((w) => w.name === name);
+  return byName?.id ?? "";
+}
+
+function boutToSetupDraft(bout: Bout, roster: RosterState): SetupDraft {
+  const weights = WEIGHTS[bout.ruleset];
+  const listed = weights.includes(bout.weight);
+  const greenIdx = roster.teamNames.indexOf(bout.green.team);
+  const greenTeamSlot: 0 | 1 = greenIdx === 1 ? 1 : 0;
+  return {
+    ruleset: bout.ruleset,
+    weight: listed ? bout.weight : weights[0],
+    customWeight: listed ? "" : bout.weight,
+    greenName: bout.green.name,
+    greenTeam: bout.green.team,
+    redName: bout.red.name,
+    redTeam: bout.red.team,
+    greenRosterPick: rosterPickIdForWrestler(roster, bout.green.name, bout.green.team),
+    redRosterPick: rosterPickIdForWrestler(roster, bout.red.name, bout.red.team),
+    greenTeamSlot,
+  };
 }
