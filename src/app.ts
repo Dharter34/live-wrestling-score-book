@@ -9,6 +9,7 @@ import {
   formatClock,
   formatRiding,
   leader,
+  medicalClockLabel,
   nearFallChoices,
   periodNotation,
   recordPin,
@@ -22,8 +23,11 @@ import {
   scores,
   setPosition,
   setRunning,
-  syncClock,
+  startMedicalClock,
+  stopMedicalClock,
+  syncBout,
   toBookEntry,
+  type MedicalKind,
   type BookEntry,
   type Bout,
   type PenaltyType,
@@ -119,13 +123,17 @@ export function mount(root: HTMLElement): void {
   const now = () => Date.now();
 
   const tick = () => {
-    if (bout?.status === "live" && bout.running) {
-      const synced = syncClock(bout, now());
-      const expired = synced.remainingMs === 0 && bout.remainingMs !== 0;
+    if (bout?.status === "live" && (bout.running || bout.medicalActive?.running)) {
+      const before = bout;
+      const synced = syncBout(bout, now());
+      const periodExpired = synced.remainingMs === 0 && before.remainingMs !== 0;
+      const medicalExpired =
+        before.medicalActive?.running &&
+        (!synced.medicalActive?.running || synced.medicalActive.side !== before.medicalActive.side);
       const ridingChanged =
         synced.ridingGreenMs !== bout.ridingGreenMs || synced.ridingRedMs !== bout.ridingRedMs;
       bout = synced;
-      if (expired) {
+      if (periodExpired || medicalExpired) {
         persist();
         render();
       } else {
@@ -138,16 +146,18 @@ export function mount(root: HTMLElement): void {
           const riding = root.querySelector("[data-riding]");
           if (riding) riding.textContent = ridingText(bout);
         }
-        if (Math.floor(synced.remainingMs / 1000) !== Math.floor((synced.remainingMs + 250) / 1000)) {
-          persist();
-        }
+        updateMedicalDisplay(bout);
+        const secondTick =
+          Math.floor(synced.remainingMs / 1000) !== Math.floor((synced.remainingMs + 250) / 1000) ||
+          medicalSecondChanged(before, synced);
+        if (secondTick) persist();
       }
     }
     raf = window.requestAnimationFrame(tick);
   };
 
   const render = () => {
-    if (bout?.status === "live") bout = syncClock(bout, now());
+    if (bout?.status === "live") bout = syncBout(bout, now());
     root.innerHTML = "";
     const shell = document.createElement("div");
     shell.className = "shell";
@@ -521,7 +531,7 @@ export function mount(root: HTMLElement): void {
     }));
     controls.append(button("End period", "", () => {
       if (!bout) return;
-      const synced = syncClock(bout, now());
+      const synced = syncBout(bout, now());
       if (synced.remainingMs > 0 && !window.confirm("End this period before the clock reaches zero?")) return;
       const next = endPeriod(synced, now());
       commit(next, false);
@@ -531,6 +541,7 @@ export function mount(root: HTMLElement): void {
       }
     }));
     wrap.append(controls);
+    wrap.append(renderMedicalPanel(live));
 
     const pads = document.createElement("div");
     pads.className = "pads";
@@ -567,10 +578,68 @@ export function mount(root: HTMLElement): void {
     return wrap;
   };
 
+  const renderMedicalPanel = (live: Bout) => {
+    const panel = document.createElement("section");
+    panel.className = "medical";
+    panel.dataset.medical = "true";
+    const active = live.medicalActive;
+    panel.innerHTML = `
+      <p class="kicker">Injury & blood</p>
+      ${active?.running ? `<div class="medical-active" data-medical-banner><strong>${esc(medicalActiveText(live))}</strong></div>` : ""}
+      <div class="medical-grid">
+        ${medicalRow(live, "green")}
+        ${medicalRow(live, "red")}
+      </div>
+    `;
+    panel.querySelectorAll("[data-med-start]").forEach((node) => {
+      node.addEventListener("click", () => {
+        if (!bout) return;
+        const el = node as HTMLElement;
+        const side = el.dataset.side === "red" ? "red" : "green";
+        const kind = el.dataset.kind === "blood" ? "blood" : "injury";
+        const running =
+          bout.medicalActive?.running &&
+          bout.medicalActive.side === side &&
+          bout.medicalActive.kind === kind;
+        const next = running
+          ? stopMedicalClock(bout, now())
+          : startMedicalClock(bout, side, kind as MedicalKind, now());
+        commit(next, false);
+      });
+    });
+    return panel;
+  };
+
+  const medicalRow = (live: Bout, side: Side) => {
+    const name = side === "green" ? live.green.name : live.red.name;
+    const injury = live.injuryRemainingMs[side];
+    const blood = live.bloodRemainingMs[side];
+    const active = live.medicalActive;
+    const injuryRunning = active?.running && active.side === side && active.kind === "injury";
+    const bloodRunning = active?.running && active.side === side && active.kind === "blood";
+    return `
+      <div class="medical-side ${side}">
+        <div class="medical-name ${side}-text">${esc(name)}</div>
+        <div class="medical-times">
+          <span class="medical-time ${injury <= 0 ? "expired" : ""} ${injuryRunning ? "live" : ""}" data-med-injury="${side}">
+            ${injury <= 0 ? "Injury expired" : `Injury ${formatClock(injury)}`}
+          </span>
+          <span class="medical-time ${blood <= 0 ? "expired" : ""} ${bloodRunning ? "live" : ""}" data-med-blood="${side}">
+            ${blood <= 0 ? "Blood expired" : `${medicalClockLabel("blood", live.ruleset)} ${formatClock(blood)}`}
+          </span>
+        </div>
+        <div class="medical-actions">
+          <button type="button" class="btn medical-btn" data-med-start data-side="${side}" data-kind="injury" ${injury <= 0 ? "disabled" : ""} aria-pressed="${injuryRunning ? "true" : "false"}">${injuryRunning ? "Stop injury" : "Injury"}</button>
+          <button type="button" class="btn medical-btn" data-med-start data-side="${side}" data-kind="blood" ${blood <= 0 ? "disabled" : ""} aria-pressed="${bloodRunning ? "true" : "false"}">${bloodRunning ? "Stop blood" : "Blood"}</button>
+        </div>
+      </div>
+    `;
+  };
+
   const posButton = (label: string, position: Position, current: Position) => {
     return button(label, "", () => {
       if (!bout) return;
-      commit(setPosition(syncClock(bout, now()), position), false);
+      commit(setPosition(syncBout(bout, now()), position), false);
     }, current === position);
   };
 
@@ -616,7 +685,7 @@ export function mount(root: HTMLElement): void {
     if (live.pending === "period") {
       row.append(button("Continue", "primary", () => {
         if (!bout) return;
-        const synced = syncClock(bout, now());
+        const synced = syncBout(bout, now());
         if (currentPeriod(synced).kind === "ultimate" && synced.position === "neutral" && !leader(synced)) {
           sheet = { kind: "choice" };
           render();
@@ -735,7 +804,7 @@ export function mount(root: HTMLElement): void {
       const start = (position: Position) => {
         if (!bout) return;
         sheet = null;
-        commit(setPosition(syncClock(bout, now()), position), false);
+        commit(setPosition(syncBout(bout, now()), position), false);
       };
       if (period.kind === "ultimate") {
         panel.innerHTML = `<h2>${esc(period.label)}</h2><p class="muted">The offensive wrestler starts on top. If nobody scores, that wrestler wins by riding the period out.</p>`;
@@ -790,7 +859,7 @@ export function mount(root: HTMLElement): void {
   raf = window.requestAnimationFrame(tick);
   window.addEventListener("beforeunload", () => {
     if (bout?.status === "live") {
-      bout = syncClock(bout, now());
+      bout = syncBout(bout, now());
       persist();
     }
   });
@@ -908,6 +977,57 @@ function pendingText(bout: Bout): string {
   if (bout.pending === "dq-stall" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} has a fifth stalling call.`;
   if (bout.pending === "dq-chart" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} reached the fourth penalty-chart offense.`;
   return "";
+}
+
+function medicalActiveText(bout: Bout): string {
+  const active = bout.medicalActive;
+  if (!active?.running) return "";
+  const name = active.side === "green" ? bout.green.name : bout.red.name;
+  const kind = active.kind === "injury" ? "injury" : "blood";
+  const left =
+    active.kind === "injury"
+      ? bout.injuryRemainingMs[active.side]
+      : bout.bloodRemainingMs[active.side];
+  return `${name} · ${kind} clock · ${formatClock(left)} left`;
+}
+
+function updateMedicalDisplay(bout: Bout): void {
+  const panel = document.querySelector("[data-medical]");
+  if (!panel) return;
+  for (const side of ["green", "red"] as const) {
+    const injury = panel.querySelector(`[data-med-injury="${side}"]`);
+    const blood = panel.querySelector(`[data-med-blood="${side}"]`);
+    const injuryMs = bout.injuryRemainingMs[side];
+    const bloodMs = bout.bloodRemainingMs[side];
+    const active = bout.medicalActive;
+    const injuryRunning = active?.running && active.side === side && active.kind === "injury";
+    const bloodRunning = active?.running && active.side === side && active.kind === "blood";
+    if (injury) {
+      injury.textContent = injuryMs <= 0 ? "Injury expired" : `Injury ${formatClock(injuryMs)}`;
+      injury.classList.toggle("expired", injuryMs <= 0);
+      injury.classList.toggle("live", !!injuryRunning);
+    }
+    if (blood) {
+      blood.textContent =
+        bloodMs <= 0
+          ? "Blood expired"
+          : `${medicalClockLabel("blood", bout.ruleset)} ${formatClock(bloodMs)}`;
+      blood.classList.toggle("expired", bloodMs <= 0);
+      blood.classList.toggle("live", !!bloodRunning);
+    }
+  }
+  const banner = panel.querySelector("[data-medical-banner]");
+  if (bout.medicalActive?.running) {
+    if (banner) banner.innerHTML = `<strong>${esc(medicalActiveText(bout))}</strong>`;
+  }
+}
+
+function medicalSecondChanged(before: Bout, after: Bout): boolean {
+  if (!after.medicalActive?.running) return false;
+  const side = after.medicalActive.side;
+  const kind = after.medicalActive.kind;
+  const key = kind === "injury" ? "injuryRemainingMs" : "bloodRemainingMs";
+  return Math.floor(after[key][side] / 1000) !== Math.floor(before[key][side] / 1000);
 }
 
 function resultWord(bout: Bout): string {

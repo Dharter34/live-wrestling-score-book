@@ -1,5 +1,18 @@
 export type Ruleset = "nfhs" | "ncaa";
 export type Side = "green" | "red";
+export type MedicalKind = "injury" | "blood";
+
+/** NFHS: 90s cumulative injury per wrestler. NCAA: same one injury clock per wrestler, separate from match time. */
+export const INJURY_LIMIT_MS = 90_000;
+/** NFHS blood time; also used for college bouts (labeled in the UI — NCAA book rules here do not define a separate blood cap). */
+export const BLOOD_LIMIT_MS = 300_000;
+
+export interface ActiveMedicalClock {
+  side: Side;
+  kind: MedicalKind;
+  running: boolean;
+  anchorAt: number | null;
+}
 export type Position = "neutral" | Side;
 export type BoutStatus = "live" | "finished";
 
@@ -98,6 +111,9 @@ export interface Bout {
   result: BoutResult | null;
   pending: null | "tech" | "sudden" | "dq-stall" | "dq-chart" | "period";
   pendingSide: Side | null;
+  injuryRemainingMs: Record<Side, number>;
+  bloodRemainingMs: Record<Side, number>;
+  medicalActive: ActiveMedicalClock | null;
   startedAt: string;
 }
 
@@ -170,8 +186,58 @@ export function createBout(input: {
     result: null,
     pending: null,
     pendingSide: null,
+    injuryRemainingMs: { green: INJURY_LIMIT_MS, red: INJURY_LIMIT_MS },
+    bloodRemainingMs: { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS },
+    medicalActive: null,
     startedAt: new Date(input.now ?? Date.now()).toISOString(),
   };
+}
+
+export function normalizeBout(raw: Bout): Bout {
+  const injury = raw.injuryRemainingMs ?? { green: INJURY_LIMIT_MS, red: INJURY_LIMIT_MS };
+  const blood = raw.bloodRemainingMs ?? { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS };
+  return {
+    ...raw,
+    injuryRemainingMs: {
+      green: injury.green ?? INJURY_LIMIT_MS,
+      red: injury.red ?? INJURY_LIMIT_MS,
+    },
+    bloodRemainingMs: {
+      green: blood.green ?? BLOOD_LIMIT_MS,
+      red: blood.red ?? BLOOD_LIMIT_MS,
+    },
+    medicalActive: raw.medicalActive ?? null,
+  };
+}
+
+function medicalRemaining(bout: Bout, side: Side, kind: MedicalKind): number {
+  return kind === "injury" ? bout.injuryRemainingMs[side] : bout.bloodRemainingMs[side];
+}
+
+function setMedicalRemaining(bout: Bout, side: Side, kind: MedicalKind, ms: number): void {
+  if (kind === "injury") bout.injuryRemainingMs[side] = ms;
+  else bout.bloodRemainingMs[side] = ms;
+}
+
+export function syncMedical(bout: Bout, now: number): Bout {
+  const active = bout.medicalActive;
+  if (!active?.running || active.anchorAt == null || bout.status !== "live") return bout;
+  const elapsed = Math.max(0, now - active.anchorAt);
+  const remaining = medicalRemaining(bout, active.side, active.kind);
+  const consumed = Math.min(elapsed, remaining);
+  const next = cloneBout(bout);
+  setMedicalRemaining(next, active.side, active.kind, Math.max(0, remaining - consumed));
+  const exhausted = remaining - consumed <= 0;
+  next.medicalActive = exhausted
+    ? null
+    : { ...active, anchorAt: now, running: true };
+  next.running = false;
+  next.anchorAt = null;
+  return next;
+}
+
+export function syncBout(bout: Bout, now: number): Bout {
+  return syncClock(syncMedical(bout, now), now);
 }
 
 export function currentPeriod(bout: Bout): PeriodSpec {
@@ -280,8 +346,13 @@ function afterPoints(bout: Bout, scorer: Side): void {
 }
 
 export function setRunning(bout: Bout, running: boolean, now: number): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live" || next.remainingMs === 0) {
+    next.running = false;
+    next.anchorAt = null;
+    return next;
+  }
+  if (running && next.medicalActive?.running) {
     next.running = false;
     next.anchorAt = null;
     return next;
@@ -290,6 +361,34 @@ export function setRunning(bout: Bout, running: boolean, now: number): Bout {
   next.anchorAt = running ? now : null;
   if (running && next.pending === "period") next.pending = null;
   return next;
+}
+
+export function stopMedicalClock(bout: Bout, now: number): Bout {
+  const next = syncBout(cloneBout(bout), now);
+  if (!next.medicalActive) return next;
+  next.medicalActive = null;
+  next.running = false;
+  next.anchorAt = null;
+  return next;
+}
+
+export function startMedicalClock(bout: Bout, side: Side, kind: MedicalKind, now: number): Bout {
+  let next = syncBout(cloneBout(bout), now);
+  if (next.status !== "live") return next;
+  if (medicalRemaining(next, side, kind) <= 0) return next;
+  if (next.medicalActive) {
+    next = stopMedicalClock(next, now);
+    next = syncBout(next, now);
+  }
+  next.running = false;
+  next.anchorAt = null;
+  next.medicalActive = { side, kind, running: true, anchorAt: now };
+  return next;
+}
+
+export function medicalClockLabel(kind: MedicalKind, ruleset: Ruleset): string {
+  if (kind === "injury") return ruleset === "ncaa" ? "Injury (NCAA)" : "Injury";
+  return ruleset === "ncaa" ? "Blood (5:00 HS-style)" : "Blood";
 }
 
 export function setPosition(bout: Bout, position: Position): Bout {
@@ -327,7 +426,7 @@ export function scoreMove(
   kind: "takedown" | "escape" | "reversal",
   now: number,
 ): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   const points = kind === "takedown" ? 3 : kind === "reversal" ? 2 : 1;
   const notation = kind === "takedown" ? "T3" : kind === "reversal" ? "R2" : "E1";
@@ -342,7 +441,7 @@ export function scoreMove(
 }
 
 export function scoreNearFall(bout: Bout, side: Side, points: 2 | 3 | 4, now: number): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   if (points === 4 && next.ruleset !== "ncaa") return next;
   award(next, side, side, "nearfall", points, `N${points}`, `Near fall ${points}`);
@@ -354,7 +453,7 @@ export function scoreNearFall(bout: Bout, side: Side, points: 2 | 3 | 4, now: nu
 }
 
 export function scoreStalling(bout: Bout, offender: Side, now: number): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   next.stalling[offender] += 1;
   const count = next.stalling[offender];
@@ -378,7 +477,7 @@ export function scoreStalling(bout: Bout, offender: Side, now: number): Bout {
 }
 
 export function scoreCaution(bout: Bout, offender: Side, now: number): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   next.cautions[offender] += 1;
   const count = next.cautions[offender];
@@ -399,7 +498,7 @@ function chartPoints(offenseNumber: number): number | "dq" {
 }
 
 export function scorePenalty(bout: Bout, offender: Side, type: PenaltyType, now: number): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   if (type === "flagrant") {
     award(next, offender, null, "dq", 0, "DQ", "Flagrant misconduct");
@@ -447,7 +546,7 @@ export function classifyMargin(points: number): WinType {
 }
 
 export function finishBout(bout: Bout, winner: Side, winType: WinType, now: number): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   const total = scores(next);
   next.status = "finished";
   next.running = false;
@@ -468,7 +567,7 @@ export function finishBout(bout: Bout, winner: Side, winType: WinType, now: numb
 }
 
 export function recordPin(bout: Bout, winner: Side, now: number): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   award(next, winner, null, "pin", 0, "F", "Fall");
   return finishBout(next, winner, "fall", now);
@@ -542,10 +641,11 @@ function decideIfPossible(bout: Bout, now: number): Bout | null {
 }
 
 export function endPeriod(bout: Bout, now: number): Bout {
-  let next = syncClock(cloneBout(bout), now);
+  let next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   next.running = false;
   next.anchorAt = null;
+  next.medicalActive = null;
   const period = currentPeriod(next);
 
   if (period.kind === "regulation" && period.id !== "p3") {
@@ -616,7 +716,7 @@ export function endPeriod(bout: Bout, now: number): Bout {
 }
 
 export function confirmPending(bout: Bout, now: number): Bout {
-  const next = syncClock(cloneBout(bout), now);
+  const next = syncBout(cloneBout(bout), now);
   if (next.pending === "tech" && next.pendingSide) {
     return finishBout(next, next.pendingSide, "tech", now);
   }

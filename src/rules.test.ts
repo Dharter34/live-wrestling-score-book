@@ -13,6 +13,9 @@ import {
   scores,
   setPosition,
   setRunning,
+  startMedicalClock,
+  stopMedicalClock,
+  syncBout,
   syncClock,
 } from "./rules.ts";
 
@@ -104,6 +107,40 @@ describe("folkstyle scoring", () => {
     let match = bout();
     match = scoreNearFall(match, "green", 4, 2_000);
     assert.deepEqual(scores(match), { green: 0, red: 0 });
+  });
+
+  it("pauses the period clock while injury time runs", () => {
+    let match = bout();
+    match = setRunning(match, true, 0);
+    match = setRunning(match, false, 5_000);
+    assert.equal(match.remainingMs, 115_000);
+    match = startMedicalClock(match, "green", "injury", 5_000);
+    assert.equal(match.medicalActive?.kind, "injury");
+    match = syncBout(match, 35_000);
+    assert.equal(match.injuryRemainingMs.green, 60_000);
+    assert.equal(match.remainingMs, 115_000);
+    match = stopMedicalClock(match, 35_000);
+    match = setRunning(match, true, 35_500);
+    match = syncBout(match, 95_500);
+    assert.equal(match.remainingMs, 55_000);
+  });
+
+  it("stops injury at zero without finishing the bout", () => {
+    let match = bout();
+    match.injuryRemainingMs.green = 5_000;
+    match = startMedicalClock(match, "green", "injury", 0);
+    match = syncBout(match, 10_000);
+    assert.equal(match.injuryRemainingMs.green, 0);
+    assert.equal(match.medicalActive, null);
+    assert.equal(match.status, "live");
+  });
+
+  it("only runs one wrestler medical clock at a time", () => {
+    let match = bout();
+    match = startMedicalClock(match, "green", "injury", 0);
+    match = startMedicalClock(match, "red", "blood", 1_000);
+    assert.equal(match.medicalActive?.side, "red");
+    assert.equal(match.medicalActive?.kind, "blood");
   });
 
   it("uses the progressive penalty chart", () => {

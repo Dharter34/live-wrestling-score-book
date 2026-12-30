@@ -245,6 +245,68 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
   font-variant-numeric: tabular-nums;
 }
 
+.medical {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.medical-active {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--amber);
+  background: #1f1608;
+  text-align: center;
+  font-size: 17px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.medical-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.medical-side {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.medical-side.green { border-color: #166534; }
+.medical-side.red { border-color: #991b1b; }
+
+.medical-name { font-size: 18px; font-weight: 800; }
+.medical-times { display: grid; gap: 4px; font-variant-numeric: tabular-nums; font-size: 15px; }
+.medical-time.live { color: var(--amber); font-weight: 800; }
+.medical-time.expired { color: #fca5a5; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; }
+
+.medical-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.medical-btn {
+  min-height: 52px;
+  font-size: 14px;
+}
+
+.medical-btn[aria-pressed="true"] {
+  outline: 2px solid var(--amber);
+  background: #1f1608;
+}
+
+@media (min-width: 800px) {
+  .medical-grid { grid-template-columns: 1fr 1fr; }
+}
+
 .result-score {
   font-size: 48px;
   font-weight: 800;

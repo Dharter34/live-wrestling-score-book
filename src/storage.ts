@@ -1,4 +1,5 @@
 import type { BookEntry, Bout, Ruleset } from "./rules.ts";
+import { normalizeBout } from "./rules.ts";
 import { SAMPLE_ROSTER, type RosterWrestler } from "./roster.ts";
 
 const CURRENT_KEY = "lwsb.current";
@@ -7,7 +8,8 @@ const RULESET_KEY = "lwsb.ruleset";
 const ROSTER_KEY = "lwsb.roster";
 
 export function loadCurrent(): Bout | null {
-  return readJson<Bout>(CURRENT_KEY);
+  const bout = readJson<Bout>(CURRENT_KEY);
+  return bout ? normalizeBout(bout) : null;
 }
 
 export function saveCurrent(bout: Bout | null): void {
