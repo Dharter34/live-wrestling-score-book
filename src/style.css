@@ -313,6 +313,21 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
   margin: 8px 0;
 }
 
+.roster-team-bar .roster-team-sides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.roster-team-editors { margin-top: 4px; }
+.roster-team-section { display: grid; gap: 8px; margin-top: 12px; }
+.roster-team-heading {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
 .roster-list { display: grid; gap: 8px; }
 .roster-row {
   display: grid;

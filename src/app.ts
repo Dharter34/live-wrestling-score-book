@@ -39,9 +39,13 @@ import {
 import {
   addRosterWrestler,
   findRosterWrestler,
+  groupWrestlersByTeam,
+  patchRosterWrestlers,
   removeRosterWrestler,
-  rosterLabel,
+  renameRosterTeam,
+  rosterPickLabel,
   updateRosterWrestler,
+  wrestlersOnTeam,
   type RosterWrestler,
 } from "./roster.ts";
 import {
@@ -75,6 +79,8 @@ interface SetupDraft {
   redTeam: string;
   greenRosterPick: string;
   redRosterPick: string;
+  /** Which roster team (index in teamNames) maps to green; red gets the other. */
+  greenTeamSlot: 0 | 1;
 }
 
 const PENALTIES: Array<{ type: PenaltyType; label: string }> = [
@@ -95,7 +101,7 @@ export function mount(root: HTMLElement): void {
   let draft: SetupDraft = emptyDraft(loadRuleset());
   let roster = loadRoster();
   let rosterEditId: string | null = null;
-  let rosterForm = { name: "", team: "", weight: "" };
+  let rosterForm = { name: "", weight: "", teamIndex: 0 as 0 | 1 };
   let rosterReturnView: View = "home";
   let raf = 0;
 
@@ -192,7 +198,7 @@ export function mount(root: HTMLElement): void {
     wrap.append(button("Wrestler roster", "block", () => {
       roster = loadRoster();
       rosterEditId = null;
-      rosterForm = { name: "", team: "", weight: "" };
+      rosterForm = { name: "", weight: "", teamIndex: 0 };
       rosterReturnView = "home";
       view = "roster";
       render();
@@ -258,17 +264,44 @@ export function mount(root: HTMLElement): void {
     `;
     wrap.append(selectField("Weight", "weight", draft.weight, WEIGHTS[draft.ruleset]));
     wrap.append(textField("Custom weight", "customWeight", draft.customWeight, "Optional"));
-    wrap.append(rosterPickField("Green — pick from roster (optional)", "greenRosterPick", draft.greenRosterPick, roster));
+    const greenTeamName = roster.teamNames[draft.greenTeamSlot];
+    const redTeamName = roster.teamNames[draft.greenTeamSlot === 0 ? 1 : 0];
+    const teamBar = document.createElement("div");
+    teamBar.className = "roster-team-bar card";
+    teamBar.innerHTML = `
+      <p class="kicker">Roster teams</p>
+      <div class="roster-team-sides">
+        <span class="pill green-pill">Green · ${esc(greenTeamName)}</span>
+        <button type="button" class="btn" data-swap-teams>Swap green / red teams</button>
+        <span class="pill red-pill">Red · ${esc(redTeamName)}</span>
+      </div>
+    `;
+    wrap.append(teamBar);
+    wrap.append(
+      rosterPickField(
+        `Green — pick from ${greenTeamName} (optional)`,
+        "greenRosterPick",
+        draft.greenRosterPick,
+        wrestlersOnTeam(roster, greenTeamName),
+      ),
+    );
     wrap.append(textFieldWithRosterClear("Green wrestler", "greenName", draft.greenName, "Name"));
     wrap.append(textField("Green team or school", "greenTeam", draft.greenTeam, "Team"));
-    wrap.append(rosterPickField("Red — pick from roster (optional)", "redRosterPick", draft.redRosterPick, roster));
+    wrap.append(
+      rosterPickField(
+        `Red — pick from ${redTeamName} (optional)`,
+        "redRosterPick",
+        draft.redRosterPick,
+        wrestlersOnTeam(roster, redTeamName),
+      ),
+    );
     wrap.append(textFieldWithRosterClear("Red wrestler", "redName", draft.redName, "Name"));
     wrap.append(textField("Red team or school", "redTeam", draft.redTeam, "Team"));
     const rosterLink = button("Edit wrestler roster", "block", () => {
       readDraft(wrap);
       roster = loadRoster();
       rosterEditId = null;
-      rosterForm = { name: "", team: "", weight: "" };
+      rosterForm = { name: "", weight: "", teamIndex: 0 };
       rosterReturnView = "setup";
       view = "roster";
       render();
@@ -291,6 +324,13 @@ export function mount(root: HTMLElement): void {
       sheet = null;
       render();
     });
+    teamBar.querySelector("[data-swap-teams]")?.addEventListener("click", () => {
+      readDraft(wrap);
+      draft.greenTeamSlot = draft.greenTeamSlot === 0 ? 1 : 0;
+      draft.greenRosterPick = "";
+      draft.redRosterPick = "";
+      render();
+    });
     wrap.querySelectorAll("[data-rules]").forEach((node) => {
       node.addEventListener("click", () => {
         readDraft(wrap);
@@ -307,7 +347,7 @@ export function mount(root: HTMLElement): void {
         const id = String((node as HTMLSelectElement).value);
         const side = key === "greenRosterPick" ? "green" : "red";
         if (id) {
-          const wrestler = findRosterWrestler(roster, id);
+          const wrestler = findRosterWrestler(roster.wrestlers, id);
           if (wrestler) applyRosterToDraft(side, wrestler);
           if (side === "green") draft.greenRosterPick = id;
           else draft.redRosterPick = id;
@@ -367,22 +407,12 @@ export function mount(root: HTMLElement): void {
   };
 
   const applyRosterToDraft = (side: Side, wrestler: RosterWrestler) => {
-    const weights = WEIGHTS[draft.ruleset];
     if (side === "green") {
       draft.greenName = wrestler.name;
       draft.greenTeam = wrestler.team;
     } else {
       draft.redName = wrestler.name;
       draft.redTeam = wrestler.team;
-    }
-    const otherName = side === "green" ? draft.redName.trim() : draft.greenName.trim();
-    if (wrestler.weight && !otherName) {
-      if (weights.includes(wrestler.weight)) {
-        draft.weight = wrestler.weight;
-        draft.customWeight = "";
-      } else {
-        draft.customWeight = wrestler.weight;
-      }
     }
   };
 
@@ -400,10 +430,43 @@ export function mount(root: HTMLElement): void {
         <p class="muted">Fictional schools and wrestlers ship with the app for practice. Add, edit, or remove entries — your list stays in this browser.</p>
       </div>
     `;
+    const teamEditors = document.createElement("div");
+    teamEditors.className = "stack roster-team-editors";
+    teamEditors.innerHTML = `<p class="kicker">Team names</p>`;
+    for (const index of [0, 1] as const) {
+      const field = textField(`Team ${index + 1}`, `teamName${index}`, roster.teamNames[index], "School or club");
+      field.querySelector("input")?.setAttribute("data-team-name-index", String(index));
+      teamEditors.append(field);
+    }
+    wrap.append(teamEditors);
+    teamEditors.querySelectorAll("[data-team-name-index]").forEach((node) => {
+      node.addEventListener("change", () => {
+        const index = Number((node as HTMLInputElement).getAttribute("data-team-name-index")) as 0 | 1;
+        const value = (node as HTMLInputElement).value;
+        roster = renameRosterTeam(roster, index, value);
+        saveRoster(roster);
+        render();
+      });
+    });
+
     const form = document.createElement("form");
     form.className = "stack roster-form";
     form.append(textField("Name", "rosterName", rosterForm.name, "Wrestler name"));
-    form.append(textField("Team or school", "rosterTeam", rosterForm.team, "School or club"));
+    form.append(
+      selectField(
+        "Team",
+        "rosterTeamIndex",
+        String(rosterForm.teamIndex),
+        roster.teamNames.map((_name, i) => String(i)),
+      ),
+    );
+    const teamPick = form.querySelector('select[name="rosterTeamIndex"]');
+    if (teamPick) {
+      for (const option of teamPick.querySelectorAll("option")) {
+        const idx = Number(option.value);
+        option.textContent = roster.teamNames[idx] ?? option.value;
+      }
+    }
     form.append(textField("Weight class", "rosterWeight", rosterForm.weight, "e.g. 157"));
     const save = document.createElement("button");
     save.className = "btn primary block";
@@ -413,71 +476,102 @@ export function mount(root: HTMLElement): void {
     if (rosterEditId) {
       form.append(button("Cancel edit", "ghost block", () => {
         rosterEditId = null;
-        rosterForm = { name: "", team: "", weight: "" };
+        rosterForm = { name: "", weight: "", teamIndex: 0 };
         render();
       }));
     }
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const data = new FormData(form);
+      const teamIndex = Number(data.get("rosterTeamIndex") ?? 0) as 0 | 1;
       const entry = {
         name: String(data.get("rosterName") ?? ""),
-        team: String(data.get("rosterTeam") ?? ""),
+        team: roster.teamNames[teamIndex] ?? roster.teamNames[0],
         weight: String(data.get("rosterWeight") ?? ""),
       };
       if (!entry.name.trim()) {
         window.alert("Enter a wrestler name.");
         return;
       }
-      roster = rosterEditId
-        ? updateRosterWrestler(roster, rosterEditId, entry)
-        : addRosterWrestler(roster, entry);
+      const wrestlers = rosterEditId
+        ? updateRosterWrestler(roster.wrestlers, rosterEditId, entry)
+        : addRosterWrestler(roster.wrestlers, entry);
+      roster = patchRosterWrestlers(roster, wrestlers);
       saveRoster(roster);
       rosterEditId = null;
-      rosterForm = { name: "", team: "", weight: "" };
+      rosterForm = { name: "", weight: "", teamIndex: 0 };
       render();
     });
     wrap.append(form);
 
-    if (roster.length === 0) {
+    const groups = groupWrestlersByTeam(roster);
+  const hasAny = groups.some((g) => g.wrestlers.length > 0);
+    if (!hasAny) {
       const empty = document.createElement("p");
       empty.className = "muted";
       empty.textContent = "No wrestlers on the roster yet.";
       wrap.append(empty);
     } else {
-      const list = document.createElement("div");
-      list.className = "roster-list";
-      for (const wrestler of [...roster].sort((a, b) => a.name.localeCompare(b.name))) {
-        const row = document.createElement("div");
-        row.className = "roster-row";
-        row.innerHTML = `
-          <div class="roster-meta">
-            <strong>${esc(wrestler.name)}</strong>
-            <span class="muted">${esc(wrestler.team || "—")} · ${esc(wrestler.weight ? `${wrestler.weight} lbs` : "—")}</span>
-          </div>
-          <div class="row roster-actions">
-            <button type="button" class="btn" data-edit>Edit</button>
-            <button type="button" class="btn danger" data-delete>Remove</button>
-          </div>
-        `;
-        row.querySelector("[data-edit]")?.addEventListener("click", () => {
-          rosterEditId = wrestler.id;
-          rosterForm = { name: wrestler.name, team: wrestler.team, weight: wrestler.weight };
+      for (const group of groups) {
+        const section = document.createElement("section");
+        section.className = "roster-team-section";
+        const heading = document.createElement("h2");
+        heading.className = "roster-team-heading";
+        heading.textContent = group.team;
+        section.append(heading);
+        const list = document.createElement("div");
+        list.className = "roster-list";
+        if (group.wrestlers.length === 0) {
+          const emptyTeam = document.createElement("p");
+          emptyTeam.className = "muted";
+          emptyTeam.textContent = "No wrestlers on this team yet.";
+          list.append(emptyTeam);
+        }
+        for (const wrestler of group.wrestlers) {
+          const row = document.createElement("div");
+          row.className = "roster-row";
+          row.innerHTML = `
+            <div class="roster-meta">
+              <strong>${esc(wrestler.name)}</strong>
+              <span class="muted">${esc(wrestler.weight ? `${wrestler.weight} lbs` : "—")}</span>
+            </div>
+            <div class="row roster-actions">
+              <button type="button" class="btn" data-edit>Edit</button>
+              <button type="button" class="btn danger" data-delete>Remove</button>
+            </div>
+          `;
+          row.querySelector("[data-edit]")?.addEventListener("click", () => {
+            rosterEditId = wrestler.id;
+            const teamIndex = roster.teamNames.indexOf(wrestler.team) as 0 | 1;
+            rosterForm = {
+              name: wrestler.name,
+              weight: wrestler.weight,
+              teamIndex: teamIndex >= 0 ? teamIndex : 0,
+            };
+            render();
+          });
+          row.querySelector("[data-delete]")?.addEventListener("click", () => {
+            if (!window.confirm(`Remove ${wrestler.name} from the roster?`)) return;
+            roster = patchRosterWrestlers(roster, removeRosterWrestler(roster.wrestlers, wrestler.id));
+            saveRoster(roster);
+            if (rosterEditId === wrestler.id) {
+              rosterEditId = null;
+              rosterForm = { name: "", weight: "", teamIndex: 0 };
+            }
+            render();
+          });
+          list.append(row);
+        }
+        const quickAdd = button(`Add to ${group.team}`, "ghost block", () => {
+          rosterEditId = null;
+          const teamIndex = roster.teamNames.indexOf(group.team) as 0 | 1;
+          rosterForm = { name: "", weight: "", teamIndex: teamIndex >= 0 ? teamIndex : 1 };
           render();
         });
-        row.querySelector("[data-delete]")?.addEventListener("click", () => {
-          if (!window.confirm(`Remove ${wrestler.name} from the roster?`)) return;
-          roster = removeRosterWrestler(roster, wrestler.id);
-          saveRoster(roster);
-          if (rosterEditId === wrestler.id) {
-            rosterEditId = null;
-            rosterForm = { name: "", team: "", weight: "" };
-          }
-          render();
-        });
-        list.append(row);
+        section.append(list);
+        section.append(quickAdd);
+        wrap.append(section);
       }
-      wrap.append(list);
     }
 
     wrap.querySelector("[data-back]")?.addEventListener("click", () => {
@@ -877,6 +971,7 @@ function emptyDraft(ruleset: Ruleset): SetupDraft {
     redTeam: "",
     greenRosterPick: "",
     redRosterPick: "",
+    greenTeamSlot: 0,
   };
 }
 
@@ -913,11 +1008,11 @@ function rosterPickField(
 ): HTMLLabelElement {
   const field = document.createElement("label");
   field.className = "field";
-  const sorted = [...wrestlers].sort((a, b) => rosterLabel(a).localeCompare(rosterLabel(b)));
+  const sorted = [...wrestlers].sort((a, b) => rosterPickLabel(a).localeCompare(rosterPickLabel(b)));
   const options = [
     `<option value="">Type a name below or choose…</option>`,
     ...sorted.map(
-      (w) => `<option value="${esc(w.id)}" ${w.id === value ? "selected" : ""}>${esc(rosterLabel(w))}</option>`,
+      (w) => `<option value="${esc(w.id)}" ${w.id === value ? "selected" : ""}>${esc(rosterPickLabel(w))}</option>`,
     ),
   ].join("");
   field.innerHTML = `<span>${esc(label)}</span><select name="${esc(name)}" data-roster-pick>${options}</select>`;
