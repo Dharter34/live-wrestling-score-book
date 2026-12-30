@@ -53,6 +53,18 @@ import {
   type RosterWrestler,
 } from "./roster.ts";
 import {
+  bookToCsv,
+  bookToPlainText,
+  downloadTextFile,
+  exportFilename,
+  openPrintableSummary,
+} from "./export.ts";
+import {
+  buildScoutingReport,
+  WIN_TYPE_LABELS,
+  type ScoutingReport,
+} from "./scouting.ts";
+import {
   loadBook,
   loadCurrent,
   loadRoster,
@@ -63,7 +75,7 @@ import {
   saveRuleset,
 } from "./storage.ts";
 
-type View = "home" | "setup" | "live" | "detail" | "roster";
+type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting";
 
 type Sheet =
   | { kind: "near"; side: Side }
@@ -219,6 +231,7 @@ export function mount(root: HTMLElement): void {
     else if (view === "live" && bout) shell.append(renderLive(bout));
     else if (view === "detail") shell.append(renderDetail());
     else if (view === "roster") shell.append(renderRoster());
+    else if (view === "scouting") shell.append(renderScouting());
     root.append(shell);
     if (sheet && bout) root.append(renderSheet(bout));
   };
@@ -250,6 +263,11 @@ export function mount(root: HTMLElement): void {
       view = "roster";
       render();
     }));
+    wrap.append(button("Scouting report", "block", () => {
+      book = loadBook();
+      view = "scouting";
+      render();
+    }));
     if (bout?.status === "live") {
       wrap.append(button("Resume live bout", "block", () => {
         view = "live";
@@ -271,7 +289,161 @@ export function mount(root: HTMLElement): void {
       for (const entry of book) list.append(bookButton(entry));
       wrap.append(list);
     }
+    const exportKicker = document.createElement("p");
+    exportKicker.className = "kicker";
+    exportKicker.textContent = "Export";
+    wrap.append(exportKicker);
+    const exportRow = document.createElement("div");
+    exportRow.className = "row export-row";
+    exportRow.append(
+      button("Download CSV", "block flex", () => {
+        book = loadBook();
+        if (book.length === 0) {
+          window.alert("No finished bouts to export. Finish a bout first.");
+          return;
+        }
+        downloadTextFile(exportFilename("csv"), bookToCsv(book), "text/csv;charset=utf-8");
+      }),
+      button("Print summary", "block flex", () => {
+        book = loadBook();
+        if (book.length === 0) {
+          window.alert("No finished bouts to export. Finish a bout first.");
+          return;
+        }
+        openPrintableSummary(bookToPlainText(book));
+      }),
+    );
+    wrap.append(exportRow);
     return wrap;
+  };
+
+  const renderScouting = () => {
+    book = loadBook();
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    const top = document.createElement("div");
+    top.className = "topbar";
+    top.append(button("Back", "", () => {
+      view = "home";
+      render();
+    }));
+    const title = document.createElement("h1");
+    title.textContent = "Scouting";
+    top.append(title);
+    top.append(document.createElement("span"));
+    wrap.append(top);
+
+    if (book.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "card";
+      empty.innerHTML = `<p class="muted">No finished bouts yet. Finish bouts in the scorebook to build a scouting report.</p>`;
+      wrap.append(empty);
+      return wrap;
+    }
+
+    const report = buildScoutingReport(book);
+    wrap.append(scoutingSummaryCard(report));
+
+    const hasNamedTeams = report.teams.some((team) => team.team !== "—");
+    if (hasNamedTeams) {
+      for (const team of report.teams) {
+        wrap.append(scoutingTeamCard(team));
+      }
+    } else {
+      wrap.append(scoutingWrestlerCard("All wrestlers", report.wrestlers));
+    }
+
+    return wrap;
+  };
+
+  const scoutingSummaryCard = (report: ScoutingReport) => {
+    const card = document.createElement("div");
+    card.className = "card scouting-card";
+    const results = document.createElement("div");
+    results.className = "scouting-results";
+    for (const type of Object.keys(WIN_TYPE_LABELS) as WinType[]) {
+      const count = report.resultCounts[type];
+      if (count === 0) continue;
+      const pill = document.createElement("span");
+      pill.className = "pill";
+      pill.textContent = `${WIN_TYPE_LABELS[type]}: ${count}`;
+      results.append(pill);
+    }
+    card.innerHTML = `
+      <p class="kicker">Session totals</p>
+      <p><strong>${report.boutCount}</strong> bout${report.boutCount === 1 ? "" : "s"} wrestled</p>
+    `;
+    card.append(results);
+    return card;
+  };
+
+  const scoutingTeamCard = (team: ScoutingReport["teams"][number]) => {
+    const card = document.createElement("div");
+    card.className = "card scouting-card";
+    const head = document.createElement("p");
+    head.innerHTML = `<span class="kicker">Team</span><br><strong>${esc(team.team)}</strong>`;
+    card.append(head);
+    card.append(scoutingTeamStats(team));
+    if (team.wrestlers.length > 0) card.append(scoutingWrestlerTable(team.wrestlers));
+    return card;
+  };
+
+  const scoutingTeamStats = (team: ScoutingReport["teams"][number]) => {
+    const grid = document.createElement("div");
+    grid.className = "scouting-stat-grid";
+    const stats: Array<[string, string]> = [
+      ["Bouts", String(team.bouts)],
+      ["W-L", `${team.wins}-${team.losses}`],
+      ["Points scored", String(team.pointsFor)],
+      ["Points allowed", String(team.pointsAgainst)],
+    ];
+    for (const [label, value] of stats) {
+      const cell = document.createElement("div");
+      cell.className = "scouting-stat";
+      cell.innerHTML = `<span>${esc(label)}</span><strong>${esc(value)}</strong>`;
+      grid.append(cell);
+    }
+    return grid;
+  };
+
+  const scoutingWrestlerCard = (title: string, wrestlers: ScoutingReport["wrestlers"]) => {
+    const card = document.createElement("div");
+    card.className = "card scouting-card";
+    const head = document.createElement("p");
+    head.innerHTML = `<span class="kicker">Wrestlers</span><br><strong>${esc(title)}</strong>`;
+    card.append(head);
+    card.append(scoutingWrestlerTable(wrestlers));
+    return card;
+  };
+
+  const scoutingWrestlerTable = (wrestlers: ScoutingReport["wrestlers"]) => {
+    const table = document.createElement("table");
+    table.className = "scouting-table";
+    table.innerHTML = `
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>W-L</th>
+          <th>Bouts</th>
+          <th>PF</th>
+          <th>PA</th>
+        </tr>
+      </thead>
+    `;
+    const body = document.createElement("tbody");
+    for (const w of wrestlers) {
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td>${esc(w.name)}</td>
+        <td>${w.wins}-${w.losses}</td>
+        <td>${w.bouts}</td>
+        <td>${w.pointsFor}</td>
+        <td>${w.pointsAgainst}</td>
+      `;
+      body.append(row);
+    }
+    table.append(body);
+    return table;
   };
 
   const bookButton = (entry: BookEntry) => {

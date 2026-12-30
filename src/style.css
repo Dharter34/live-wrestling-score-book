@@ -345,6 +345,37 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
 .roster-actions { justify-content: flex-end; }
 .roster-actions .btn { min-height: 44px; }
 
+.export-row .btn.flex { flex: 1; min-width: 0; }
+.export-row { flex-wrap: wrap; }
+
+.scouting-card > p { margin: 0 0 10px; }
+.scouting-results { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.scouting-stat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.scouting-stat {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px;
+  min-height: var(--tap);
+  display: grid;
+  align-content: center;
+  gap: 4px;
+}
+.scouting-stat span {
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.scouting-stat strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.scouting-table th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.scouting-table td { font-variant-numeric: tabular-nums; }
+
 @media (min-width: 800px) {
   .score { font-size: 92px; }
   .clock { font-size: 52px; }
