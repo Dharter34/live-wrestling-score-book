@@ -119,6 +119,7 @@ export function mount(root: HTMLElement): void {
   let roster = loadRoster();
   let rosterEditId: string | null = null;
   let rosterForm = { name: "", weight: "", teamIndex: 0 as 0 | 1 };
+  let rosterTeamPage: 0 | 1 = 0;
   let rosterReturnView: View = "home";
   let choiceChooser: Side | null = null;
   let choiceDeferred = false;
@@ -259,6 +260,7 @@ export function mount(root: HTMLElement): void {
     wrap.append(button("Wrestler roster", "block", () => {
       roster = loadRoster();
       rosterEditId = null;
+      rosterTeamPage = 0;
       rosterForm = { name: "", weight: "", teamIndex: 0 };
       rosterReturnView = "home";
       view = "roster";
@@ -521,6 +523,7 @@ export function mount(root: HTMLElement): void {
       readDraft(wrap);
       roster = loadRoster();
       rosterEditId = null;
+      rosterTeamPage = 0;
       rosterForm = { name: "", weight: "", teamIndex: 0 };
       rosterReturnView = "setup";
       view = "roster";
@@ -642,74 +645,60 @@ export function mount(root: HTMLElement): void {
   const renderRoster = () => {
     const wrap = document.createElement("div");
     wrap.className = "stack";
+    const teamPage = rosterTeamPage;
+    const otherTeamPage = teamPage === 0 ? 1 : 0;
+    const teamName = roster.teamNames[teamPage];
+    const otherTeamName = roster.teamNames[otherTeamPage];
     wrap.innerHTML = `
       <header class="topbar">
         <button type="button" class="btn ghost" data-back>Back</button>
-        <strong>Wrestler roster</strong>
-        <span></span>
+        <strong>${esc(teamName)}</strong>
+        <span class="muted topbar-meta">Team ${teamPage + 1}</span>
       </header>
       <div class="card roster-note">
         <p class="kicker">Sample roster</p>
         <p class="muted">Fictional schools and wrestlers ship with the app for practice. Add, edit, or remove entries — your list stays in this browser.</p>
       </div>
     `;
+
     const teamEditors = document.createElement("div");
     teamEditors.className = "stack roster-team-editors";
-    teamEditors.innerHTML = `<p class="kicker">Team names</p>`;
-    for (const index of [0, 1] as const) {
-      const field = textField(`Team ${index + 1}`, `teamName${index}`, roster.teamNames[index], "School or club");
-      field.querySelector("input")?.setAttribute("data-team-name-index", String(index));
-      teamEditors.append(field);
-    }
+    teamEditors.innerHTML = `<p class="kicker">Team name</p>`;
+    const field = textField(`Team ${teamPage + 1}`, `teamName${teamPage}`, teamName, "School or club");
+    field.querySelector("input")?.setAttribute("data-team-name-index", String(teamPage));
+    teamEditors.append(field);
     wrap.append(teamEditors);
-    teamEditors.querySelectorAll("[data-team-name-index]").forEach((node) => {
-      node.addEventListener("change", () => {
-        const index = Number((node as HTMLInputElement).getAttribute("data-team-name-index")) as 0 | 1;
-        const value = (node as HTMLInputElement).value;
-        roster = renameRosterTeam(roster, index, value);
-        saveRoster(roster);
-        render();
-      });
+    teamEditors.querySelector("[data-team-name-index]")?.addEventListener("change", () => {
+      const node = teamEditors.querySelector("[data-team-name-index]") as HTMLInputElement;
+      const value = node.value;
+      roster = renameRosterTeam(roster, teamPage, value);
+      saveRoster(roster);
+      render();
     });
 
     const form = document.createElement("form");
     form.className = "stack roster-form";
     form.append(textField("Name", "rosterName", rosterForm.name, "Wrestler name"));
-    form.append(
-      selectField(
-        "Team",
-        "rosterTeamIndex",
-        String(rosterForm.teamIndex),
-        roster.teamNames.map((_name, i) => String(i)),
-      ),
-    );
-    const teamPick = form.querySelector('select[name="rosterTeamIndex"]');
-    if (teamPick) {
-      for (const option of teamPick.querySelectorAll("option")) {
-        const idx = Number(option.value);
-        option.textContent = roster.teamNames[idx] ?? option.value;
-      }
-    }
     form.append(textField("Weight class", "rosterWeight", rosterForm.weight, "e.g. 157"));
     const save = document.createElement("button");
     save.className = "btn primary block";
     save.type = "submit";
-    save.textContent = rosterEditId ? "Save changes" : "Add wrestler";
+    save.textContent = rosterEditId ? "Save changes" : `Add to ${teamName}`;
     form.append(save);
     if (rosterEditId) {
       form.append(button("Cancel edit", "ghost block", () => {
         rosterEditId = null;
-        rosterForm = { name: "", weight: "", teamIndex: 0 };
+        rosterForm = { name: "", weight: "", teamIndex: teamPage };
         render();
       }));
     }
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const data = new FormData(form);
-      const teamIndex = Number(data.get("rosterTeamIndex") ?? 0) as 0 | 1;
+      const wrestlerTeamIndex = (rosterEditId ? rosterForm.teamIndex : teamPage) as 0 | 1;
       const entry = {
         name: String(data.get("rosterName") ?? ""),
-        team: roster.teamNames[teamIndex] ?? roster.teamNames[0],
+        team: roster.teamNames[wrestlerTeamIndex] ?? roster.teamNames[teamPage],
         weight: String(data.get("rosterWeight") ?? ""),
       };
       if (!entry.name.trim()) {
@@ -722,44 +711,41 @@ export function mount(root: HTMLElement): void {
       roster = patchRosterWrestlers(roster, wrestlers);
       saveRoster(roster);
       rosterEditId = null;
-      rosterForm = { name: "", weight: "", teamIndex: 0 };
+      rosterForm = { name: "", weight: "", teamIndex: teamPage };
       render();
     });
     wrap.append(form);
 
     const groups = groupWrestlersByTeamAndWeight(roster);
-    const hasAny = groups.some((g) => g.weightGroups.some((wg) => wg.wrestlers.length > 0));
-    if (!hasAny) {
-      const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = "No wrestlers on the roster yet.";
-      wrap.append(empty);
-    } else {
-      for (const group of groups) {
-        const section = document.createElement("section");
-        section.className = "roster-team-section";
-        const heading = document.createElement("h2");
-        heading.className = "roster-team-heading";
-        heading.textContent = group.team;
-        section.append(heading);
-        const list = document.createElement("div");
-        list.className = "roster-list";
-        if (group.weightGroups.length === 0 || group.weightGroups.every((wg) => wg.wrestlers.length === 0)) {
-          const emptyTeam = document.createElement("p");
-          emptyTeam.className = "muted";
-          emptyTeam.textContent = "No wrestlers on this team yet.";
-          list.append(emptyTeam);
-        }
-        for (const weightGroup of group.weightGroups) {
-          if (weightGroup.wrestlers.length === 0) continue;
-          const weightHeading = document.createElement("h3");
-          weightHeading.className = "roster-weight-heading";
-          weightHeading.textContent = weightGroup.displayLabel;
-          list.append(weightHeading);
-          for (const wrestler of weightGroup.wrestlers) {
-            const row = document.createElement("div");
-            row.className = "roster-row";
-            row.innerHTML = `
+    const group =
+      groups.find((g) => g.team === teamName) ??
+      groups[teamPage] ?? { team: teamName, weightGroups: [] as ReturnType<typeof groupWrestlersByTeamAndWeight>[0]["weightGroups"] };
+
+    const section = document.createElement("section");
+    section.className = "roster-team-section";
+    const heading = document.createElement("h2");
+    heading.className = "roster-team-heading";
+    heading.textContent = "Weight classes";
+    section.append(heading);
+    const list = document.createElement("div");
+    list.className = "roster-list";
+    const hasWrestlersOnTeam = group.weightGroups.some((wg) => wg.wrestlers.length > 0);
+    if (!hasWrestlersOnTeam) {
+      const emptyTeam = document.createElement("p");
+      emptyTeam.className = "muted";
+      emptyTeam.textContent = "No wrestlers on this team yet.";
+      list.append(emptyTeam);
+    }
+    for (const weightGroup of group.weightGroups) {
+      if (weightGroup.wrestlers.length === 0) continue;
+      const weightHeading = document.createElement("h3");
+      weightHeading.className = "roster-weight-heading";
+      weightHeading.textContent = weightGroup.displayLabel;
+      list.append(weightHeading);
+      for (const wrestler of weightGroup.wrestlers) {
+        const row = document.createElement("div");
+        row.className = "roster-row";
+        row.innerHTML = `
             <div class="roster-meta">
               <strong>${esc(wrestler.name)}</strong>
             </div>
@@ -768,52 +754,63 @@ export function mount(root: HTMLElement): void {
               <button type="button" class="btn danger" data-delete>Remove</button>
             </div>
           `;
-            row.querySelector("[data-edit]")?.addEventListener("click", () => {
-              rosterEditId = wrestler.id;
-              const teamIndex = roster.teamNames.indexOf(wrestler.team) as 0 | 1;
-              rosterForm = {
-                name: wrestler.name,
-                weight: wrestler.weight,
-                teamIndex: teamIndex >= 0 ? teamIndex : 0,
-              };
-              render();
-            });
-            row.querySelector("[data-delete]")?.addEventListener("click", () => {
-              if (!window.confirm(`Remove ${wrestler.name} from the roster?`)) return;
-              roster = patchRosterWrestlers(roster, removeRosterWrestler(roster.wrestlers, wrestler.id));
-              saveRoster(roster);
-              if (rosterEditId === wrestler.id) {
-                rosterEditId = null;
-                rosterForm = { name: "", weight: "", teamIndex: 0 };
-              }
-              render();
-            });
-            list.append(row);
-          }
-          const teamIndex = roster.teamNames.indexOf(group.team) as 0 | 1;
-          const quickAddWeight = button(`Add at ${weightGroup.displayLabel}`, "ghost block roster-add-weight", () => {
-            rosterEditId = null;
-            rosterForm = {
-              name: "",
-              weight: weightGroup.weightClass,
-              teamIndex: teamIndex >= 0 ? teamIndex : 0,
-            };
-            render();
-            wrap.scrollIntoView({ behavior: "smooth", block: "start" });
-          });
-          list.append(quickAddWeight);
-        }
-        const quickAdd = button(`Add to ${group.team}`, "ghost block", () => {
-          rosterEditId = null;
-          const teamIndex = roster.teamNames.indexOf(group.team) as 0 | 1;
-          rosterForm = { name: "", weight: "", teamIndex: teamIndex >= 0 ? teamIndex : 1 };
+        row.querySelector("[data-edit]")?.addEventListener("click", () => {
+          rosterEditId = wrestler.id;
+          const ti = roster.teamNames.indexOf(wrestler.team) as 0 | 1;
+          rosterForm = {
+            name: wrestler.name,
+            weight: wrestler.weight,
+            teamIndex: ti >= 0 ? ti : teamPage,
+          };
+          if (ti >= 0 && ti !== teamPage) rosterTeamPage = ti;
           render();
         });
-        section.append(list);
-        section.append(quickAdd);
-        wrap.append(section);
+        row.querySelector("[data-delete]")?.addEventListener("click", () => {
+          if (!window.confirm(`Remove ${wrestler.name} from the roster?`)) return;
+          roster = patchRosterWrestlers(roster, removeRosterWrestler(roster.wrestlers, wrestler.id));
+          saveRoster(roster);
+          if (rosterEditId === wrestler.id) {
+            rosterEditId = null;
+            rosterForm = { name: "", weight: "", teamIndex: teamPage };
+          }
+          render();
+        });
+        list.append(row);
       }
+      const quickAddWeight = button(`Add at ${weightGroup.displayLabel}`, "ghost block roster-add-weight", () => {
+        rosterEditId = null;
+        rosterForm = {
+          name: "",
+          weight: weightGroup.weightClass,
+          teamIndex: teamPage,
+        };
+        render();
+        form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+      list.append(quickAddWeight);
     }
+    const quickAdd = button(`Add wrestler to ${teamName}`, "ghost block", () => {
+      rosterEditId = null;
+      rosterForm = { name: "", weight: "", teamIndex: teamPage };
+      render();
+      form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    section.append(list);
+    section.append(quickAdd);
+    wrap.append(section);
+
+    const switchLabel =
+      teamPage === 0
+        ? `Team 2 roster · ${otherTeamName}`
+        : `Team 1 roster · ${otherTeamName}`;
+    wrap.append(
+      button(switchLabel, "block roster-team-nav", () => {
+        rosterTeamPage = otherTeamPage;
+        rosterEditId = null;
+        rosterForm = { name: "", weight: "", teamIndex: otherTeamPage };
+        render();
+      }),
+    );
 
     wrap.querySelector("[data-back]")?.addEventListener("click", () => {
       view = rosterReturnView;
