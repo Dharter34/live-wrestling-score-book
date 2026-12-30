@@ -1,8 +1,10 @@
 import type { BookEntry, Bout, Ruleset } from "./rules.ts";
+import { SAMPLE_ROSTER, type RosterWrestler } from "./roster.ts";
 
 const CURRENT_KEY = "lwsb.current";
 const BOOK_KEY = "lwsb.book";
 const RULESET_KEY = "lwsb.ruleset";
+const ROSTER_KEY = "lwsb.roster";
 
 export function loadCurrent(): Bout | null {
   return readJson<Bout>(CURRENT_KEY);
@@ -31,6 +33,21 @@ export function loadRuleset(): Ruleset {
 
 export function saveRuleset(ruleset: Ruleset): void {
   localStorage.setItem(RULESET_KEY, ruleset);
+}
+
+/** Returns saved roster, or seeds localStorage with the sample roster on first visit. */
+export function loadRoster(): RosterWrestler[] {
+  const raw = localStorage.getItem(ROSTER_KEY);
+  if (raw === null) {
+    const seeded = structuredClone(SAMPLE_ROSTER);
+    saveRoster(seeded);
+    return seeded;
+  }
+  return readJson<RosterWrestler[]>(ROSTER_KEY) ?? [];
+}
+
+export function saveRoster(roster: RosterWrestler[]): void {
+  localStorage.setItem(ROSTER_KEY, JSON.stringify(roster));
 }
 
 function readJson<T>(key: string): T | null {

@@ -67,6 +67,9 @@ button {
 
 .hero { padding: 18px; margin-bottom: 12px; }
 .hero p { margin: 8px 0 0; color: var(--muted); }
+.card { padding: 14px; }
+.card > p { margin: 0; }
+.card > p + p { margin-top: 8px; }
 
 .stack { display: grid; gap: 10px; }
 
@@ -248,8 +251,23 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
   margin: 8px 0;
 }
 
+.roster-list { display: grid; gap: 8px; }
+.roster-row {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.roster-meta strong { display: block; font-size: 18px; }
+.roster-meta .muted { display: block; margin-top: 4px; font-size: 14px; }
+.roster-actions { justify-content: flex-end; }
+.roster-actions .btn { min-height: 44px; }
+
 @media (min-width: 800px) {
   .score { font-size: 92px; }
   .clock { font-size: 52px; }
   .pads { gap: 16px; }
+  .roster-row { grid-template-columns: 1fr auto; align-items: center; }
 }
