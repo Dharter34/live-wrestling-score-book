@@ -1,0 +1,703 @@
+import {
+  WEIGHTS,
+  confirmPending,
+  createBout,
+  currentPeriod,
+  dismissPending,
+  endPeriod,
+  finishBout,
+  formatClock,
+  formatRiding,
+  leader,
+  nearFallChoices,
+  periodNotation,
+  recordPin,
+  ridingAdvantage,
+  rulesetLabel,
+  scoreCaution,
+  scoreMove,
+  scoreNearFall,
+  scorePenalty,
+  scoreStalling,
+  scores,
+  setPosition,
+  setRunning,
+  syncClock,
+  toBookEntry,
+  type BookEntry,
+  type Bout,
+  type PenaltyType,
+  type Position,
+  type Ruleset,
+  type Side,
+  type WinType,
+} from "./rules.ts";
+import {
+  loadBook,
+  loadCurrent,
+  loadRuleset,
+  saveBook,
+  saveCurrent,
+  saveRuleset,
+} from "./storage.ts";
+
+type View = "home" | "setup" | "live" | "detail";
+
+type Sheet =
+  | { kind: "near"; side: Side }
+  | { kind: "penalty"; side: Side }
+  | { kind: "end" }
+  | { kind: "choice" }
+  | { kind: "forfeit" }
+  | null;
+
+interface SetupDraft {
+  ruleset: Ruleset;
+  weight: string;
+  customWeight: string;
+  greenName: string;
+  greenTeam: string;
+  redName: string;
+  redTeam: string;
+}
+
+const PENALTIES: Array<{ type: PenaltyType; label: string }> = [
+  { type: "technical", label: "Technical violation" },
+  { type: "illegal", label: "Illegal hold" },
+  { type: "roughness", label: "Unnecessary roughness" },
+  { type: "unsportsmanlike", label: "Unsportsmanlike" },
+  { type: "flagrant", label: "Flagrant misconduct" },
+];
+
+export function mount(root: HTMLElement): void {
+  let view: View = "home";
+  let bout = loadCurrent();
+  let book = loadBook();
+  let detailId: string | null = null;
+  let sheet: Sheet = null;
+  let undo: Bout[] = [];
+  let draft: SetupDraft = emptyDraft(loadRuleset());
+  let raf = 0;
+
+  if (bout?.status === "live") view = "live";
+
+  const persist = () => {
+    saveCurrent(bout && bout.status === "live" ? bout : null);
+    saveBook(book);
+  };
+
+  const commit = (next: Bout, remember = true) => {
+    if (remember && bout) undo.push(structuredClone(bout));
+    bout = next;
+    if (bout.status === "finished" && bout.result) {
+      const entry = toBookEntry(bout);
+      book = [entry, ...book.filter((item) => item.id !== entry.id)];
+      detailId = entry.id;
+      view = "detail";
+      undo = [];
+    }
+    persist();
+    render();
+  };
+
+  const now = () => Date.now();
+
+  const tick = () => {
+    if (bout?.status === "live" && bout.running) {
+      const synced = syncClock(bout, now());
+      const expired = synced.remainingMs === 0 && bout.remainingMs !== 0;
+      const ridingChanged =
+        synced.ridingGreenMs !== bout.ridingGreenMs || synced.ridingRedMs !== bout.ridingRedMs;
+      bout = synced;
+      if (expired) {
+        persist();
+        render();
+      } else {
+        const clock = root.querySelector("[data-clock]");
+        if (clock) {
+          clock.textContent = formatClock(bout.remainingMs);
+          clock.classList.toggle("low", bout.remainingMs <= 10_000);
+        }
+        if (ridingChanged) {
+          const riding = root.querySelector("[data-riding]");
+          if (riding) riding.textContent = ridingText(bout);
+        }
+        if (Math.floor(synced.remainingMs / 1000) !== Math.floor((synced.remainingMs + 250) / 1000)) {
+          persist();
+        }
+      }
+    }
+    raf = window.requestAnimationFrame(tick);
+  };
+
+  const render = () => {
+    if (bout?.status === "live") bout = syncClock(bout, now());
+    root.innerHTML = "";
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    if (view === "home") shell.append(renderHome());
+    else if (view === "setup") shell.append(renderSetup());
+    else if (view === "live" && bout) shell.append(renderLive(bout));
+    else if (view === "detail") shell.append(renderDetail());
+    root.append(shell);
+    if (sheet && bout) root.append(renderSheet(bout));
+  };
+
+  const renderHome = () => {
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    wrap.innerHTML = `
+      <header class="hero">
+        <p class="kicker">Folkstyle</p>
+        <h1>Score Book</h1>
+        <p>Live mat-side scoring for high school and college. The current bout and this session's book stay in this browser.</p>
+      </header>
+    `;
+    const start = button("New bout", "primary block", () => {
+      if (bout?.status === "live" && !window.confirm("A bout is still live. Start a new one and leave the current bout?")) return;
+      draft = emptyDraft(loadRuleset());
+      view = "setup";
+      sheet = null;
+      render();
+    });
+    wrap.append(start);
+    if (bout?.status === "live") {
+      wrap.append(button("Resume live bout", "block", () => {
+        view = "live";
+        render();
+      }));
+    }
+    const heading = document.createElement("p");
+    heading.className = "kicker";
+    heading.textContent = "Session scorebook";
+    wrap.append(heading);
+    if (book.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No finished bouts yet.";
+      wrap.append(empty);
+    } else {
+      const list = document.createElement("div");
+      list.className = "book";
+      for (const entry of book) list.append(bookButton(entry));
+      wrap.append(list);
+    }
+    return wrap;
+  };
+
+  const bookButton = (entry: BookEntry) => {
+    const item = document.createElement("button");
+    item.className = "book-item";
+    item.type = "button";
+    const winner = entry.winner === "green" ? entry.green.name : entry.red.name;
+    item.innerHTML = `
+      <span>
+        <b>${esc(entry.weight)} · ${esc(entry.green.name)} vs ${esc(entry.red.name)}</b>
+        <span class="muted">${esc(winner)} wins · ${esc(entry.resultLabel)}</span>
+        <span class="muted">${entry.greenScore}-${entry.redScore}</span>
+      </span>
+      <span class="pill">${esc(rulesetLabel(entry.ruleset))}</span>
+    `;
+    item.addEventListener("click", () => {
+      detailId = entry.id;
+      view = "detail";
+      render();
+    });
+    return item;
+  };
+
+  const renderSetup = () => {
+    const wrap = document.createElement("form");
+    wrap.className = "stack";
+    wrap.innerHTML = `
+      <header class="topbar">
+        <button type="button" class="btn ghost" data-back>Book</button>
+        <strong>Bout setup</strong>
+        <span></span>
+      </header>
+      <div class="seg">
+        <button type="button" class="btn" data-rules="nfhs" aria-pressed="${draft.ruleset === "nfhs"}">High School</button>
+        <button type="button" class="btn" data-rules="ncaa" aria-pressed="${draft.ruleset === "ncaa"}">College</button>
+      </div>
+    `;
+    wrap.append(selectField("Weight", "weight", draft.weight, WEIGHTS[draft.ruleset]));
+    wrap.append(textField("Custom weight", "customWeight", draft.customWeight, "Optional"));
+    wrap.append(textField("Green wrestler", "greenName", draft.greenName, "Name"));
+    wrap.append(textField("Green team or school", "greenTeam", draft.greenTeam, "Team"));
+    wrap.append(textField("Red wrestler", "redName", draft.redName, "Name"));
+    wrap.append(textField("Red team or school", "redTeam", draft.redTeam, "Team"));
+    const go = document.createElement("button");
+    go.className = "btn primary block";
+    go.type = "submit";
+    go.textContent = "Start bout";
+    wrap.append(go);
+    wrap.append(button("Record a forfeit", "block", () => {
+      readDraft(wrap);
+      if (!draftReady()) return;
+      sheet = { kind: "forfeit" };
+      render();
+    }));
+
+    wrap.querySelector("[data-back]")?.addEventListener("click", () => {
+      view = "home";
+      sheet = null;
+      render();
+    });
+    wrap.querySelectorAll("[data-rules]").forEach((node) => {
+      node.addEventListener("click", () => {
+        readDraft(wrap);
+        draft.ruleset = (node as HTMLElement).dataset.rules === "ncaa" ? "ncaa" : "nfhs";
+        draft.weight = WEIGHTS[draft.ruleset][0];
+        saveRuleset(draft.ruleset);
+        render();
+      });
+    });
+    wrap.addEventListener("submit", (event) => {
+      event.preventDefault();
+      readDraft(wrap);
+      if (!draftReady()) return;
+      saveRuleset(draft.ruleset);
+      bout = createBout(draftBout());
+      undo = [];
+      view = "live";
+      sheet = null;
+      persist();
+      render();
+    });
+    return wrap;
+  };
+
+  const draftReady = () => {
+    const weight = draft.customWeight.trim() || draft.weight;
+    if (!draft.greenName.trim() || !draft.redName.trim() || !weight) {
+      window.alert("Enter both wrestlers and a weight class.");
+      return false;
+    }
+    return true;
+  };
+
+  const draftBout = () => ({
+    ruleset: draft.ruleset,
+    weight: draft.customWeight.trim() || draft.weight,
+    green: { name: draft.greenName, team: draft.greenTeam },
+    red: { name: draft.redName, team: draft.redTeam },
+  });
+
+  const readDraft = (form: HTMLFormElement) => {
+    const data = new FormData(form);
+    draft.weight = String(data.get("weight") ?? draft.weight);
+    draft.customWeight = String(data.get("customWeight") ?? "");
+    draft.greenName = String(data.get("greenName") ?? "");
+    draft.greenTeam = String(data.get("greenTeam") ?? "");
+    draft.redName = String(data.get("redName") ?? "");
+    draft.redTeam = String(data.get("redTeam") ?? "");
+  };
+
+  const renderLive = (live: Bout) => {
+    const total = scores(live);
+    const period = currentPeriod(live);
+    const wrap = document.createElement("div");
+    wrap.className = "board";
+    wrap.innerHTML = `
+      <header class="topbar">
+        <button type="button" class="btn ghost" data-home>Book</button>
+        <span class="muted">${esc(live.weight)} · ${esc(rulesetLabel(live.ruleset))}</span>
+        <button type="button" class="btn ghost" data-undo ${undo.length ? "" : "disabled"}>Undo</button>
+      </header>
+      <div class="names">
+        <div class="side-name"><strong class="green-text">${esc(live.green.name)}</strong><span>${esc(live.green.team || "Green")}</span></div>
+        <span></span>
+        <div class="side-name red"><strong class="red-text">${esc(live.red.name)}</strong><span>${esc(live.red.team || "Red")}</span></div>
+      </div>
+      <div class="scores">
+        <div class="score green-text">${total.green}</div>
+        <div class="clockbox">
+          <div class="clock ${live.remainingMs <= 10_000 ? "low" : ""}" data-clock>${formatClock(live.remainingMs)}</div>
+          <div class="period-label">${esc(period.label)}</div>
+        </div>
+        <div class="score red red-text">${total.red}</div>
+      </div>
+    `;
+
+    if (live.ruleset === "ncaa") {
+      const riding = document.createElement("div");
+      riding.className = "riding";
+      riding.dataset.riding = "true";
+      riding.textContent = ridingText(live);
+      wrap.append(riding);
+    }
+
+    if (live.pending) wrap.append(renderBanner(live));
+
+    const controls = document.createElement("div");
+    controls.className = "controls";
+    controls.append(button(live.running ? "Pause" : "Start", "primary", () => {
+      if (!bout) return;
+      commit(setRunning(bout, !bout.running, now()), false);
+    }));
+    controls.append(button("End period", "", () => {
+      if (!bout) return;
+      const synced = syncClock(bout, now());
+      if (synced.remainingMs > 0 && !window.confirm("End this period before the clock reaches zero?")) return;
+      const next = endPeriod(synced, now());
+      commit(next, false);
+      if (next.status === "live") {
+        sheet = { kind: "choice" };
+        render();
+      }
+    }));
+    wrap.append(controls);
+
+    const pads = document.createElement("div");
+    pads.className = "pads";
+    pads.append(renderPad(live, "green"));
+    pads.append(renderPad(live, "red"));
+    wrap.append(pads);
+
+    const pos = document.createElement("div");
+    pos.className = "pos";
+    pos.append(posButton("Neutral", "neutral", live.position));
+    pos.append(posButton("Green top", "green", live.position));
+    pos.append(posButton("Red top", "red", live.position));
+    wrap.append(pos);
+
+    wrap.append(renderSheetTable(live));
+    wrap.append(button("Match actions", "block", () => {
+      sheet = { kind: "end" };
+      render();
+    }));
+
+    wrap.querySelector("[data-home]")?.addEventListener("click", () => {
+      view = "home";
+      sheet = null;
+      persist();
+      render();
+    });
+    wrap.querySelector("[data-undo]")?.addEventListener("click", () => {
+      const previous = undo.pop();
+      if (!previous) return;
+      bout = previous;
+      persist();
+      render();
+    });
+    return wrap;
+  };
+
+  const posButton = (label: string, position: Position, current: Position) => {
+    return button(label, "", () => {
+      if (!bout) return;
+      commit(setPosition(syncClock(bout, now()), position), false);
+    }, current === position);
+  };
+
+  const renderPad = (live: Bout, side: Side) => {
+    const pad = document.createElement("div");
+    pad.className = `pad ${side}`;
+    const add = (label: string, points: string, onClick: () => void) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.innerHTML = `${label}<small>${points}</small>`;
+      btn.addEventListener("click", onClick);
+      pad.append(btn);
+    };
+    add("Takedown", "3", () => bout && commit(scoreMove(bout, side, "takedown", now())));
+    add("Escape", "1", () => bout && commit(scoreMove(bout, side, "escape", now())));
+    add("Reversal", "2", () => bout && commit(scoreMove(bout, side, "reversal", now())));
+    add("Near fall", live.ruleset === "ncaa" ? "2 · 3 · 4" : "2 · 3", () => {
+      sheet = { kind: "near", side };
+      render();
+    });
+    add("Stalling", stallHint(live, side), () => bout && commit(scoreStalling(bout, side, now())));
+    add("Penalty", "chart", () => {
+      sheet = { kind: "penalty", side };
+      render();
+    });
+    add("Caution", cautionHint(live, side), () => bout && commit(scoreCaution(bout, side, now())));
+    add("Pin", "fall", () => {
+      if (!bout) return;
+      if (!window.confirm(`Award the fall to ${sideName(bout, side)}?`)) return;
+      commit(recordPin(bout, side, now()));
+    });
+    return pad;
+  };
+
+  const renderBanner = (live: Bout) => {
+    const banner = document.createElement("div");
+    banner.className = "banner";
+    const text = document.createElement("strong");
+    text.textContent = pendingText(live);
+    banner.append(text);
+    const row = document.createElement("div");
+    row.className = "row";
+    if (live.pending === "period") {
+      row.append(button("Continue", "primary", () => {
+        if (!bout) return;
+        const synced = syncClock(bout, now());
+        if (currentPeriod(synced).kind === "ultimate" && synced.position === "neutral" && !leader(synced)) {
+          sheet = { kind: "choice" };
+          render();
+          return;
+        }
+        const next = endPeriod(synced, now());
+        commit(next, false);
+        if (next.status === "live") {
+          sheet = { kind: "choice" };
+          render();
+        }
+      }));
+    } else if (live.pending === "tech" || live.pending === "sudden" || live.pending === "dq-stall" || live.pending === "dq-chart") {
+      row.append(button("Confirm", "primary", () => bout && commit(confirmPending(bout, now()))));
+      row.append(button("Keep wrestling", "", () => bout && commit(dismissPending(bout), false)));
+    }
+    banner.append(row);
+    return banner;
+  };
+
+  const renderSheetTable = (live: Bout) => {
+    const table = document.createElement("table");
+    const periods = live.periods;
+    table.innerHTML = `
+      <thead><tr><th>Wrestler</th>${periods.map((period) => `<th>${esc(period.short)}</th>`).join("")}<th>Pts</th></tr></thead>
+      <tbody>
+        <tr><td class="green-text">${esc(live.green.name)}</td>${periods.map((period) => `<td class="note">${esc(periodNotation(live, "green", period.id) || "—")}</td>`).join("")}<td>${scores(live).green}</td></tr>
+        <tr><td class="red-text">${esc(live.red.name)}</td>${periods.map((period) => `<td class="note">${esc(periodNotation(live, "red", period.id) || "—")}</td>`).join("")}<td>${scores(live).red}</td></tr>
+      </tbody>
+    `;
+    return table;
+  };
+
+  const renderDetail = () => {
+    const entry = book.find((item) => item.id === detailId) ?? book[0];
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    if (!entry) {
+      wrap.append(button("Back to book", "block", () => {
+        view = "home";
+        render();
+      }));
+      return wrap;
+    }
+    const winner = entry.winner === "green" ? entry.green : entry.red;
+    wrap.innerHTML = `
+      <header class="topbar">
+        <button type="button" class="btn ghost" data-home>Book</button>
+        <span class="muted">${esc(entry.weight)} · ${esc(rulesetLabel(entry.ruleset))}</span>
+        <span></span>
+      </header>
+      <section class="hero">
+        <p class="kicker">${esc(entry.resultLabel)}</p>
+        <h1>${esc(winner.name)}</h1>
+        <div class="result-score"><span class="green-text">${entry.greenScore}</span> – <span class="red-text">${entry.redScore}</span></div>
+        <p>${esc(entry.green.name)} (${esc(entry.green.team || "Green")}) vs ${esc(entry.red.name)} (${esc(entry.red.team || "Red")})</p>
+      </section>
+    `;
+    const table = document.createElement("table");
+    table.innerHTML = `
+      <thead><tr><th>Wrestler</th>${entry.periods.map((period) => `<th>${esc(period.short)}</th>`).join("")}<th>Pts</th></tr></thead>
+      <tbody>
+        <tr><td class="green-text">${esc(entry.green.name)}</td>${entry.periods.map((period) => `<td class="note">${esc(period.green || "—")}</td>`).join("")}<td>${entry.greenScore}</td></tr>
+        <tr><td class="red-text">${esc(entry.red.name)}</td>${entry.periods.map((period) => `<td class="note">${esc(period.red || "—")}</td>`).join("")}<td>${entry.redScore}</td></tr>
+      </tbody>
+    `;
+    wrap.append(table);
+    wrap.append(button("Delete from book", "danger block", () => {
+      if (!window.confirm("Delete this bout from the session scorebook?")) return;
+      book = book.filter((item) => item.id !== entry.id);
+      persist();
+      view = "home";
+      render();
+    }));
+    wrap.querySelector("[data-home]")?.addEventListener("click", () => {
+      view = "home";
+      render();
+    });
+    return wrap;
+  };
+
+  const renderSheet = (live: Bout) => {
+    const back = document.createElement("div");
+    back.className = "sheet-back";
+    const panel = document.createElement("div");
+    panel.className = "sheet";
+    const close = () => {
+      sheet = null;
+      render();
+    };
+    back.addEventListener("click", (event) => {
+      if (event.target === back) close();
+    });
+
+    if (sheet?.kind === "near") {
+      panel.innerHTML = `<h2>Near fall · ${esc(sideName(live, sheet.side))}</h2>`;
+      for (const points of nearFallChoices(live.ruleset)) {
+        panel.append(button(`Near fall ${points}`, "block", () => {
+          const side = sheet?.kind === "near" ? sheet.side : null;
+          sheet = null;
+          if (side && bout) commit(scoreNearFall(bout, side, points, now()));
+        }));
+      }
+    } else if (sheet?.kind === "penalty") {
+      panel.innerHTML = `<h2>Penalty · ${esc(sideName(live, sheet.side))}</h2>`;
+      for (const penalty of PENALTIES) {
+        panel.append(button(penalty.label, "block", () => {
+          const side = sheet?.kind === "penalty" ? sheet.side : null;
+          sheet = null;
+          if (side && bout) commit(scorePenalty(bout, side, penalty.type, now()));
+        }));
+      }
+    } else if (sheet?.kind === "choice") {
+      const period = currentPeriod(live);
+      panel.innerHTML = `<h2>${esc(period.label)}</h2><p class="muted">Choose the starting position for this period.</p>`;
+      const start = (position: Position) => {
+        if (!bout) return;
+        sheet = null;
+        commit(setPosition(syncClock(bout, now()), position), false);
+      };
+      if (period.kind === "ultimate") {
+        panel.innerHTML = `<h2>${esc(period.label)}</h2><p class="muted">The offensive wrestler starts on top. If nobody scores, that wrestler wins by riding the period out.</p>`;
+      } else if (period.kind === "regulation" || period.kind === "sudden") {
+        panel.append(button("Neutral", "block", () => start("neutral")));
+      }
+      panel.append(button(`${live.green.name} on top`, "block", () => start("green")));
+      panel.append(button(`${live.red.name} on top`, "block", () => start("red")));
+    } else if (sheet?.kind === "end") {
+      panel.innerHTML = `<h2>End match</h2>`;
+      const finish = (winner: Side, winType: WinType) => {
+        sheet = null;
+        if (bout) commit(finishBout(bout, winner, winType, now()));
+      };
+      const win = leader(live);
+      if (win) {
+        panel.append(button(`Confirm ${resultWord(live)}`, "primary block", () => {
+          const winner = leader(live);
+          if (!winner || !bout) return;
+          const total = scores(bout);
+          const gap = Math.abs(total.green - total.red);
+          const type: WinType = gap >= 15 ? "tech" : gap >= 8 ? "major" : "decision";
+          finish(winner, type);
+        }));
+      }
+      panel.append(button(`Technical fall · ${live.green.name}`, "block", () => finish("green", "tech")));
+      panel.append(button(`Technical fall · ${live.red.name}`, "block", () => finish("red", "tech")));
+      panel.append(button(`Default · ${live.green.name} wins`, "block", () => finish("green", "default")));
+      panel.append(button(`Default · ${live.red.name} wins`, "block", () => finish("red", "default")));
+      panel.append(button(`Disqualification · ${live.green.name} wins`, "block", () => finish("green", "dq")));
+      panel.append(button(`Disqualification · ${live.red.name} wins`, "block", () => finish("red", "dq")));
+      panel.append(button(`Forfeit · ${live.green.name} wins`, "block", () => finish("green", "forfeit")));
+      panel.append(button(`Forfeit · ${live.red.name} wins`, "block", () => finish("red", "forfeit")));
+    } else if (sheet?.kind === "forfeit") {
+      panel.innerHTML = `<h2>Forfeit</h2>`;
+      const saveForfeit = (winner: Side) => {
+        const created = createBout(draftBout());
+        sheet = null;
+        bout = created;
+        commit(finishBout(created, winner, "forfeit", now()), false);
+      };
+      panel.append(button(`${draft.greenName || "Green"} wins by forfeit`, "block", () => saveForfeit("green")));
+      panel.append(button(`${draft.redName || "Red"} wins by forfeit`, "block", () => saveForfeit("red")));
+    }
+
+    panel.append(button("Close", "ghost block", close));
+    back.append(panel);
+    return back;
+  };
+
+  render();
+  raf = window.requestAnimationFrame(tick);
+  window.addEventListener("beforeunload", () => {
+    if (bout?.status === "live") {
+      bout = syncClock(bout, now());
+      persist();
+    }
+  });
+  void raf;
+}
+
+function emptyDraft(ruleset: Ruleset): SetupDraft {
+  return {
+    ruleset,
+    weight: WEIGHTS[ruleset][0],
+    customWeight: "",
+    greenName: "",
+    greenTeam: "",
+    redName: "",
+    redTeam: "",
+  };
+}
+
+function button(label: string, extra: string, onClick: () => void, pressed?: boolean): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = `btn ${extra}`.trim();
+  btn.textContent = label;
+  if (pressed != null) btn.setAttribute("aria-pressed", pressed ? "true" : "false");
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function textField(label: string, name: string, value: string, placeholder: string): HTMLLabelElement {
+  const field = document.createElement("label");
+  field.className = "field";
+  field.innerHTML = `<span>${esc(label)}</span><input name="${esc(name)}" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" />`;
+  return field;
+}
+
+function selectField(label: string, name: string, value: string, options: string[]): HTMLLabelElement {
+  const field = document.createElement("label");
+  field.className = "field";
+  const select = options.map((option) => `<option value="${esc(option)}" ${option === value ? "selected" : ""}>${esc(option)}</option>`).join("");
+  field.innerHTML = `<span>${esc(label)}</span><select name="${esc(name)}">${select}</select>`;
+  return field;
+}
+
+function esc(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function sideName(bout: Bout, side: Side): string {
+  return side === "green" ? bout.green.name : bout.red.name;
+}
+
+function stallHint(bout: Bout, side: Side): string {
+  const count = bout.stalling[side];
+  if (count === 0) return "warning next";
+  if (count === 1 || count === 2) return "1 pt next";
+  if (count === 3) return "2 pts next";
+  return "DQ next";
+}
+
+function cautionHint(bout: Bout, side: Side): string {
+  return bout.cautions[side] < 2 ? "no point" : "1 pt next";
+}
+
+function ridingText(bout: Bout): string {
+  const advantage = ridingAdvantage(bout);
+  const phase = bout.ridingPhase === "overtime" ? "OT riding" : "Riding";
+  if (!advantage.side) return `${phase} even · G ${formatRiding(bout.ridingGreenMs)} · R ${formatRiding(bout.ridingRedMs)}`;
+  const name = advantage.side === "green" ? bout.green.name : bout.red.name;
+  return `${phase} ${name} +${formatRiding(advantage.ms)} · G ${formatRiding(bout.ridingGreenMs)} · R ${formatRiding(bout.ridingRedMs)}`;
+}
+
+function pendingText(bout: Bout): string {
+  if (bout.pending === "period" && currentPeriod(bout).kind === "ultimate") {
+    return "Ultimate tiebreaker ended with no score. Put the offensive wrestler on top, then continue so the ride-out can be awarded.";
+  }
+  if (bout.pending === "period") return `${currentPeriod(bout).label} is over.`;
+  if (bout.pending === "tech" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} has a 15-point lead. Confirm the technical fall when the action is over.`;
+  if (bout.pending === "sudden" && bout.pendingSide) return `Sudden victory: ${sideName(bout, bout.pendingSide)} scored. Confirm the win, or keep wrestling if near fall is still coming.`;
+  if (bout.pending === "dq-stall" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} has a fifth stalling call.`;
+  if (bout.pending === "dq-chart" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} reached the fourth penalty-chart offense.`;
+  return "";
+}
+
+function resultWord(bout: Bout): string {
+  const total = scores(bout);
+  const gap = Math.abs(total.green - total.red);
+  if (gap >= 15) return "technical fall";
+  if (gap >= 8) return "major decision";
+  return "decision";
+}

@@ -1,0 +1,17 @@
+{
+  "name": "live-wrestling-score-book",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Folkstyle wrestling live bout scorer for high school and college.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 4173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "node --experimental-strip-types --test src/rules.test.ts"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
