@@ -93,6 +93,63 @@ export function renameRosterTeam(state: RosterState, index: 0 | 1, newName: stri
   return { ...state, teamNames, wrestlers };
 }
 
+export const ROSTER_NO_WEIGHT_LABEL = "No weight";
+
+export function parseWeightClassNumber(weight: string): number | null {
+  const trimmed = weight.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Sort weight class labels: numeric ascending; empty last; non-numeric alphabetically among themselves. */
+export function compareWeightClasses(a: string, b: string): number {
+  const emptyA = !a.trim();
+  const emptyB = !b.trim();
+  if (emptyA && emptyB) return 0;
+  if (emptyA) return 1;
+  if (emptyB) return -1;
+  const na = parseWeightClassNumber(a);
+  const nb = parseWeightClassNumber(b);
+  if (na !== null && nb !== null) return na - nb || a.localeCompare(b);
+  if (na !== null) return -1;
+  if (nb !== null) return 1;
+  return a.localeCompare(b);
+}
+
+export function sortWrestlersByWeightClass(wrestlers: RosterWrestler[]): RosterWrestler[] {
+  return [...wrestlers].sort((a, b) => {
+    const byWeight = compareWeightClasses(a.weight, b.weight);
+    if (byWeight !== 0) return byWeight;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export type RosterWeightGroup = {
+  weightClass: string;
+  displayLabel: string;
+  wrestlers: RosterWrestler[];
+};
+
+export function groupWrestlersByWeightClass(wrestlers: RosterWrestler[]): RosterWeightGroup[] {
+  const buckets = new Map<string, RosterWrestler[]>();
+  const order: string[] = [];
+  for (const w of wrestlers) {
+    const key = w.weight.trim();
+    if (!buckets.has(key)) {
+      buckets.set(key, []);
+      order.push(key);
+    }
+    buckets.get(key)!.push(w);
+  }
+  order.sort((a, b) => compareWeightClasses(a, b));
+  return order.map((key) => ({
+    weightClass: key,
+    displayLabel: key ? `${key} lbs` : ROSTER_NO_WEIGHT_LABEL,
+    wrestlers: [...(buckets.get(key) ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+  }));
+}
+
 export function groupWrestlersByTeam(state: RosterState): Array<{ team: string; wrestlers: RosterWrestler[] }> {
   const buckets = new Map<string, RosterWrestler[]>();
   const order: string[] = [];
@@ -112,15 +169,22 @@ export function groupWrestlersByTeam(state: RosterState): Array<{ team: string; 
   return order
     .map((team) => ({
       team,
-      wrestlers: [...(buckets.get(team) ?? [])].sort((a, b) => a.name.localeCompare(b.name)),
+      wrestlers: sortWrestlersByWeightClass(buckets.get(team) ?? []),
     }))
-  .filter((group) => group.wrestlers.length > 0 || primary.has(group.team));
+    .filter((group) => group.wrestlers.length > 0 || primary.has(group.team));
+}
+
+export function groupWrestlersByTeamAndWeight(
+  state: RosterState,
+): Array<{ team: string; weightGroups: RosterWeightGroup[] }> {
+  return groupWrestlersByTeam(state).map((group) => ({
+    team: group.team,
+    weightGroups: groupWrestlersByWeightClass(group.wrestlers),
+  }));
 }
 
 export function wrestlersOnTeam(state: RosterState, teamName: string): RosterWrestler[] {
-  return state.wrestlers
-    .filter((w) => w.team === teamName)
-    .sort((a, b) => a.name.localeCompare(b.name));
+  return sortWrestlersByWeightClass(state.wrestlers.filter((w) => w.team === teamName));
 }
 
 export function newRosterId(): string {

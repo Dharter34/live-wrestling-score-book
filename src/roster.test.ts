@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   addRosterWrestler,
+  compareWeightClasses,
+  createSampleRosterState,
   DEFAULT_TEAM_NAMES,
+  groupWrestlersByTeamAndWeight,
+  groupWrestlersByWeightClass,
   migrateFlatRoster,
   normalizeRosterStorage,
   removeRosterWrestler,
   rosterLabel,
+  sortWrestlersByWeightClass,
   updateRosterWrestler,
 } from "./roster.ts";
 
@@ -36,6 +41,35 @@ describe("roster helpers", () => {
     assert.deepEqual(state.teamNames, ["Alpha", "Beta"]);
     assert.equal(state.wrestlers.length, 4);
     assert.equal(state.wrestlers.find((w) => w.id === "4")?.team, "Gamma");
+  });
+
+  it("sorts weight classes numerically and puts empty weight last", () => {
+    assert.ok(compareWeightClasses("132", "157") < 0);
+    assert.equal(compareWeightClasses("", "120"), 1);
+    const groups = groupWrestlersByWeightClass([
+      { id: "1", name: "A", team: "T", weight: "157" },
+      { id: "2", name: "B", team: "T", weight: "126" },
+      { id: "3", name: "C", team: "T", weight: "" },
+    ]);
+    assert.deepEqual(
+      groups.map((g) => g.displayLabel),
+      ["126 lbs", "157 lbs", "No weight"],
+    );
+    const sorted = sortWrestlersByWeightClass([
+      { id: "1", name: "Z", team: "T", weight: "157" },
+      { id: "2", name: "A", team: "T", weight: "126" },
+    ]);
+    assert.deepEqual(sorted.map((w) => w.weight), ["126", "157"]);
+  });
+
+  it("groups roster by team then weight for display", () => {
+    const state = createSampleRosterState();
+    const grouped = groupWrestlersByTeamAndWeight(state);
+    assert.equal(grouped.length, 2);
+    assert.equal(grouped[0]?.team, DEFAULT_TEAM_NAMES[0]);
+    const firstWeights = grouped[0]?.weightGroups.map((g) => g.weightClass) ?? [];
+    assert.deepEqual(firstWeights, ["126", "132", "150", "157"]);
+    assert.equal(grouped[0]?.weightGroups.find((g) => g.weightClass === "157")?.wrestlers.length, 2);
   });
 
   it("reads legacy flat JSON arrays from storage shape", () => {

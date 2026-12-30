@@ -42,7 +42,8 @@ import {
 import {
   addRosterWrestler,
   findRosterWrestler,
-  groupWrestlersByTeam,
+  groupWrestlersByTeamAndWeight,
+  sortWrestlersByWeightClass,
   patchRosterWrestlers,
   removeRosterWrestler,
   renameRosterTeam,
@@ -726,8 +727,8 @@ export function mount(root: HTMLElement): void {
     });
     wrap.append(form);
 
-    const groups = groupWrestlersByTeam(roster);
-  const hasAny = groups.some((g) => g.wrestlers.length > 0);
+    const groups = groupWrestlersByTeamAndWeight(roster);
+    const hasAny = groups.some((g) => g.weightGroups.some((wg) => wg.wrestlers.length > 0));
     if (!hasAny) {
       const empty = document.createElement("p");
       empty.className = "muted";
@@ -743,46 +744,64 @@ export function mount(root: HTMLElement): void {
         section.append(heading);
         const list = document.createElement("div");
         list.className = "roster-list";
-        if (group.wrestlers.length === 0) {
+        if (group.weightGroups.length === 0 || group.weightGroups.every((wg) => wg.wrestlers.length === 0)) {
           const emptyTeam = document.createElement("p");
           emptyTeam.className = "muted";
           emptyTeam.textContent = "No wrestlers on this team yet.";
           list.append(emptyTeam);
         }
-        for (const wrestler of group.wrestlers) {
-          const row = document.createElement("div");
-          row.className = "roster-row";
-          row.innerHTML = `
+        for (const weightGroup of group.weightGroups) {
+          if (weightGroup.wrestlers.length === 0) continue;
+          const weightHeading = document.createElement("h3");
+          weightHeading.className = "roster-weight-heading";
+          weightHeading.textContent = weightGroup.displayLabel;
+          list.append(weightHeading);
+          for (const wrestler of weightGroup.wrestlers) {
+            const row = document.createElement("div");
+            row.className = "roster-row";
+            row.innerHTML = `
             <div class="roster-meta">
               <strong>${esc(wrestler.name)}</strong>
-              <span class="muted">${esc(wrestler.weight ? `${wrestler.weight} lbs` : "—")}</span>
             </div>
             <div class="row roster-actions">
               <button type="button" class="btn" data-edit>Edit</button>
               <button type="button" class="btn danger" data-delete>Remove</button>
             </div>
           `;
-          row.querySelector("[data-edit]")?.addEventListener("click", () => {
-            rosterEditId = wrestler.id;
-            const teamIndex = roster.teamNames.indexOf(wrestler.team) as 0 | 1;
+            row.querySelector("[data-edit]")?.addEventListener("click", () => {
+              rosterEditId = wrestler.id;
+              const teamIndex = roster.teamNames.indexOf(wrestler.team) as 0 | 1;
+              rosterForm = {
+                name: wrestler.name,
+                weight: wrestler.weight,
+                teamIndex: teamIndex >= 0 ? teamIndex : 0,
+              };
+              render();
+            });
+            row.querySelector("[data-delete]")?.addEventListener("click", () => {
+              if (!window.confirm(`Remove ${wrestler.name} from the roster?`)) return;
+              roster = patchRosterWrestlers(roster, removeRosterWrestler(roster.wrestlers, wrestler.id));
+              saveRoster(roster);
+              if (rosterEditId === wrestler.id) {
+                rosterEditId = null;
+                rosterForm = { name: "", weight: "", teamIndex: 0 };
+              }
+              render();
+            });
+            list.append(row);
+          }
+          const teamIndex = roster.teamNames.indexOf(group.team) as 0 | 1;
+          const quickAddWeight = button(`Add at ${weightGroup.displayLabel}`, "ghost block roster-add-weight", () => {
+            rosterEditId = null;
             rosterForm = {
-              name: wrestler.name,
-              weight: wrestler.weight,
+              name: "",
+              weight: weightGroup.weightClass,
               teamIndex: teamIndex >= 0 ? teamIndex : 0,
             };
             render();
+            wrap.scrollIntoView({ behavior: "smooth", block: "start" });
           });
-          row.querySelector("[data-delete]")?.addEventListener("click", () => {
-            if (!window.confirm(`Remove ${wrestler.name} from the roster?`)) return;
-            roster = patchRosterWrestlers(roster, removeRosterWrestler(roster.wrestlers, wrestler.id));
-            saveRoster(roster);
-            if (rosterEditId === wrestler.id) {
-              rosterEditId = null;
-              rosterForm = { name: "", weight: "", teamIndex: 0 };
-            }
-            render();
-          });
-          list.append(row);
+          list.append(quickAddWeight);
         }
         const quickAdd = button(`Add to ${group.team}`, "ghost block", () => {
           rosterEditId = null;
@@ -1275,7 +1294,7 @@ function rosterPickField(
 ): HTMLLabelElement {
   const field = document.createElement("label");
   field.className = "field";
-  const sorted = [...wrestlers].sort((a, b) => rosterPickLabel(a).localeCompare(rosterPickLabel(b)));
+  const sorted = sortWrestlersByWeightClass(wrestlers);
   const options = [
     `<option value="">Type a name below or choose…</option>`,
     ...sorted.map(
