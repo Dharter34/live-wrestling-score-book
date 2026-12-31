@@ -23,4 +23,6 @@ npm run preview
 
 Takedown is 3 points in both rule sets. Freestyle and Greco-Roman are not included.
 
+Position scoring is enforced: takedowns only from neutral; escape and reversal only from the bottom; near fall and fall only for the wrestler on top. Stalling, cautions, and penalties stay available from any position. The period clock can be corrected with −5s / −1s / +1s / +5s. Remaining time cannot go below zero, and added time cannot exceed the period length by more than 30 seconds.
+
 Finished bouts stay in this browser's scorebook. There is no account and no server sync.

@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  adjustPeriodClock,
   boutHasMaterialProgress,
+  CLOCK_CORRECT_MARGIN_MS,
+  canAwardPin,
+  canScoreMove,
+  canScoreNearFall,
+  controlLabel,
   createBout,
+  currentPeriod,
   endPeriod,
   finishBout,
+  periodClockCapMs,
+  positionChoiceLabel,
+  positionFromChoice,
   recordPin,
   scoreCaution,
   scoreMove,
@@ -36,9 +46,159 @@ describe("folkstyle scoring", () => {
     match = scoreMove(match, "green", "takedown", 2_000);
     match = scoreNearFall(match, "green", 3, 2_100);
     match = scoreMove(match, "red", "escape", 2_200);
+    match = scoreMove(match, "green", "takedown", 2_250);
     match = scoreMove(match, "red", "reversal", 2_300);
-    assert.deepEqual(scores(match), { green: 6, red: 3 });
+    assert.deepEqual(scores(match), { green: 9, red: 3 });
     assert.equal(match.position, "red");
+  });
+
+  it("allows a takedown from neutral", () => {
+    let match = bout();
+    match = scoreMove(match, "green", "takedown", 2_000);
+    assert.deepEqual(scores(match), { green: 3, red: 0 });
+    assert.equal(match.position, "green");
+    assert.equal(controlLabel(match.position), "Green in control");
+  });
+
+  it("rejects an escape from neutral", () => {
+    let match = bout();
+    match = scoreMove(match, "red", "escape", 2_000);
+    assert.deepEqual(scores(match), { green: 0, red: 0 });
+    assert.equal(match.position, "neutral");
+    assert.equal(match.actions.length, 0);
+    assert.equal(canScoreMove(match.position, "red", "escape"), false);
+  });
+
+  it("rejects an escape by the top wrestler", () => {
+    let match = bout();
+    match = scoreMove(match, "green", "takedown", 2_000);
+    match = scoreMove(match, "green", "escape", 2_100);
+    assert.deepEqual(scores(match), { green: 3, red: 0 });
+    assert.equal(match.position, "green");
+  });
+
+  it("allows an escape by the bottom wrestler", () => {
+    let match = bout();
+    match = scoreMove(match, "green", "takedown", 2_000);
+    match = scoreMove(match, "red", "escape", 2_100);
+    assert.deepEqual(scores(match), { green: 3, red: 1 });
+    assert.equal(match.position, "neutral");
+    assert.equal(controlLabel(match.position), "Neutral");
+  });
+
+  it("rejects a reversal by the top wrestler", () => {
+    let match = bout();
+    match = scoreMove(match, "green", "takedown", 2_000);
+    match = scoreMove(match, "green", "reversal", 2_100);
+    assert.deepEqual(scores(match), { green: 3, red: 0 });
+    assert.equal(match.position, "green");
+  });
+
+  it("rejects a near fall from neutral", () => {
+    let match = bout();
+    match = scoreNearFall(match, "green", 2, 2_000);
+    assert.deepEqual(scores(match), { green: 0, red: 0 });
+    assert.equal(match.position, "neutral");
+    assert.equal(canScoreNearFall(match.position, "green"), false);
+  });
+
+  it("rejects a near fall by the bottom wrestler", () => {
+    let match = bout();
+    match = scoreMove(match, "green", "takedown", 2_000);
+    match = scoreNearFall(match, "red", 3, 2_100);
+    assert.deepEqual(scores(match), { green: 3, red: 0 });
+    assert.equal(match.position, "green");
+  });
+
+  it("allows a near fall by the top wrestler", () => {
+    let match = bout();
+    match = scoreMove(match, "green", "takedown", 2_000);
+    match = scoreNearFall(match, "green", 3, 2_100);
+    assert.deepEqual(scores(match), { green: 6, red: 0 });
+    assert.equal(match.position, "green");
+  });
+
+  it("rejects a takedown while someone is on top", () => {
+    let match = bout();
+    match = scoreMove(match, "green", "takedown", 2_000);
+    match = scoreMove(match, "green", "takedown", 2_100);
+    match = scoreMove(match, "red", "takedown", 2_200);
+    assert.deepEqual(scores(match), { green: 3, red: 0 });
+    assert.equal(match.position, "green");
+    assert.equal(canScoreMove("green", "red", "takedown"), false);
+  });
+
+  it("awards a fall only to the wrestler on top", () => {
+    let match = bout();
+    match = recordPin(match, "green", 2_000);
+    assert.equal(match.status, "live");
+    match = scoreMove(match, "green", "takedown", 2_100);
+    match = recordPin(match, "red", 2_200);
+    assert.equal(match.status, "live");
+    assert.equal(canAwardPin(match.position, "green"), true);
+    match = recordPin(match, "green", 2_300);
+    assert.equal(match.result?.winType, "fall");
+  });
+
+  it("keeps stalling, cautions, and penalties available from any position", () => {
+    let match = bout();
+    match = scoreMove(match, "green", "takedown", 2_000);
+    match = scoreStalling(match, "green", 2_100);
+    match = scoreCaution(match, "red", 2_200);
+    match = scorePenalty(match, "green", "technical", 2_300);
+    assert.equal(match.stalling.green, 1);
+    assert.equal(match.cautions.red, 1);
+    assert.deepEqual(scores(match), { green: 3, red: 1 });
+  });
+
+  it("labels period-start choices by corner color", () => {
+    assert.equal(positionChoiceLabel("top", "green"), "Green takes top");
+    assert.equal(positionChoiceLabel("top", "red"), "Red takes top");
+    assert.equal(positionChoiceLabel("down", "green"), "Green takes down");
+    assert.equal(positionChoiceLabel("down", "red"), "Red takes down");
+    assert.equal(positionFromChoice("top", "green"), "green");
+    assert.equal(positionFromChoice("down", "green"), "red");
+    assert.equal(positionFromChoice("down", "red"), "green");
+  });
+
+  it("adds and subtracts period time within the clock cap", () => {
+    let match = bout();
+    match = adjustPeriodClock(match, -5_000, 2_000);
+    assert.equal(match.remainingMs, 115_000);
+    assert.equal(match.running, false);
+    match = adjustPeriodClock(match, -1_000, 2_000);
+    match = adjustPeriodClock(match, 1_000, 2_000);
+    match = adjustPeriodClock(match, 5_000, 2_000);
+    assert.equal(match.remainingMs, 120_000);
+    match = adjustPeriodClock(match, 40_000, 2_000);
+    assert.equal(match.remainingMs, currentPeriod(match).durationMs + CLOCK_CORRECT_MARGIN_MS);
+    assert.equal(periodClockCapMs(match), 150_000);
+    match.remainingMs = 2_000;
+    match = adjustPeriodClock(match, -5_000, 2_000);
+    assert.equal(match.remainingMs, 0);
+    assert.equal(match.pending, "period");
+    match = adjustPeriodClock(match, 5_000, 2_000);
+    assert.equal(match.remainingMs, 5_000);
+    assert.equal(match.pending, null);
+  });
+
+  it("pauses a running period clock before correcting it", () => {
+    let match = bout();
+    match = setRunning(match, true, 0);
+    match = adjustPeriodClock(match, -5_000, 4_000);
+    assert.equal(match.running, false);
+    assert.equal(match.remainingMs, 111_000);
+  });
+
+  it("leaves injury time unchanged when the period clock is corrected", () => {
+    let match = bout();
+    match = startMedicalClock(match, "green", "injury", 0);
+    match = syncBout(match, 10_000);
+    const injuryLeft = match.injuryRemainingMs.green;
+    match = adjustPeriodClock(match, -5_000, 10_000);
+    assert.equal(match.injuryRemainingMs.green, injuryLeft);
+    assert.equal(match.medicalActive?.kind, "injury");
+    assert.equal(match.remainingMs, 115_000);
   });
 
   it("walks the stalling chart and disqualifies on the fifth call", () => {
@@ -97,11 +257,12 @@ describe("folkstyle scoring", () => {
   it("classifies a major decision", () => {
     let match = bout();
     match = scoreMove(match, "green", "takedown", 2_000);
-    match = scoreMove(match, "green", "takedown", 2_100);
-    match = scoreNearFall(match, "green", 2, 2_200);
+    match = scoreNearFall(match, "green", 3, 2_100);
+    match = scoreMove(match, "red", "escape", 2_200);
+    match = scoreMove(match, "green", "takedown", 2_250);
     match = finishBout(match, "green", "major", 2_300);
     assert.equal(match.result?.label, "Major Decision");
-    assert.equal(match.result?.greenScore, 8);
+    assert.equal(match.result?.greenScore, 9);
   });
 
   it("rejects a four-point near fall in high school", () => {
