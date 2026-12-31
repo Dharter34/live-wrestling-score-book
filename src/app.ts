@@ -1,0 +1,1447 @@
+import {
+  WEIGHTS,
+  boutHasMaterialProgress,
+  confirmPending,
+  createBout,
+  currentPeriod,
+  dismissPending,
+  endPeriod,
+  finishBout,
+  formatClock,
+  formatRiding,
+  leader,
+  medicalClockLabel,
+  nearFallChoices,
+  otherSide,
+  periodNotation,
+  recordPin,
+  ridingAdvantage,
+  rulesetLabel,
+  scoreCaution,
+  scoreMove,
+  scoreNearFall,
+  scorePenalty,
+  scoreStalling,
+  scores,
+  setPosition,
+  setRunning,
+  startMedicalClock,
+  stopMedicalClock,
+  syncBout,
+  toBookEntry,
+  type MedicalKind,
+  type BookEntry,
+  type Bout,
+  type PenaltyType,
+  type PeriodSpec,
+  type Position,
+  type Ruleset,
+  type Side,
+  type WinType,
+} from "./rules.ts";
+import {
+  addRosterWrestler,
+  findRosterWrestler,
+  groupWrestlersByTeamAndWeight,
+  sortWrestlersByWeightClass,
+  patchRosterWrestlers,
+  removeRosterWrestler,
+  renameRosterTeam,
+  rosterPickLabel,
+  updateRosterWrestler,
+  wrestlersOnTeam,
+  type RosterState,
+  type RosterWrestler,
+} from "./roster.ts";
+import {
+  bookToCsv,
+  bookToPlainText,
+  downloadTextFile,
+  exportFilename,
+  openPrintableSummary,
+} from "./export.ts";
+import {
+  buildScoutingReport,
+  WIN_TYPE_LABELS,
+  type ScoutingReport,
+} from "./scouting.ts";
+import {
+  loadBook,
+  loadCurrent,
+  loadRoster,
+  loadRuleset,
+  saveBook,
+  saveCurrent,
+  saveRoster,
+  saveRuleset,
+} from "./storage.ts";
+
+type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting";
+
+type Sheet =
+  | { kind: "near"; side: Side }
+  | { kind: "penalty"; side: Side }
+  | { kind: "end" }
+  | { kind: "choice" }
+  | { kind: "forfeit" }
+  | null;
+
+interface SetupDraft {
+  ruleset: Ruleset;
+  weight: string;
+  customWeight: string;
+  greenName: string;
+  greenTeam: string;
+  redName: string;
+  redTeam: string;
+  greenRosterPick: string;
+  redRosterPick: string;
+  /** Which roster team (index in teamNames) maps to green; red gets the other. */
+  greenTeamSlot: 0 | 1;
+}
+
+const PENALTIES: Array<{ type: PenaltyType; label: string }> = [
+  { type: "technical", label: "Technical violation" },
+  { type: "illegal", label: "Illegal hold" },
+  { type: "roughness", label: "Unnecessary roughness" },
+  { type: "unsportsmanlike", label: "Unsportsmanlike" },
+  { type: "flagrant", label: "Flagrant misconduct" },
+];
+
+export function mount(root: HTMLElement): void {
+  let view: View = "home";
+  let bout = loadCurrent();
+  let book = loadBook();
+  let detailId: string | null = null;
+  let sheet: Sheet = null;
+  let undo: Bout[] = [];
+  let draft: SetupDraft = emptyDraft(loadRuleset());
+  let roster = loadRoster();
+  let rosterEditId: string | null = null;
+  let rosterForm = { name: "", weight: "", teamIndex: 0 as 0 | 1 };
+  let rosterTeamPage: 0 | 1 = 0;
+  let rosterReturnView: View = "home";
+  let choiceChooser: Side | null = null;
+  let choiceDeferred = false;
+  /** Wrestler designated to have period-2 choice (before any defer); period 3 goes to the other. */
+  let period2DesignatedChooser: Side | null = null;
+  let raf = 0;
+
+  if (bout?.status === "live") view = "live";
+
+  const openChoiceSheet = () => {
+    sheet = { kind: "choice" };
+    choiceDeferred = false;
+    if (!bout) {
+      choiceChooser = null;
+      return;
+    }
+    const period = currentPeriod(bout);
+    if (period.id === "p3" && period2DesignatedChooser) {
+      choiceChooser = otherSide(period2DesignatedChooser);
+    } else if (period.id === "p2" || period.kind === "tiebreak") {
+      choiceChooser = null;
+    } else {
+      choiceChooser = null;
+    }
+  };
+
+  const returnLiveToSetup = () => {
+    if (!bout) return;
+    roster = loadRoster();
+    const live = syncBout(bout, now());
+    if (boutHasMaterialProgress(live)) {
+      const ok = window.confirm(
+        "Going back clears this live bout and returns to bout setup so you can fix the wrestlers or weight. Scores and clock on this bout will be lost. The session scorebook is not changed. Continue?",
+      );
+      if (!ok) return;
+    }
+    draft = boutToSetupDraft(live, roster);
+    bout = null;
+    undo = [];
+    sheet = null;
+    choiceChooser = null;
+    choiceDeferred = false;
+    period2DesignatedChooser = null;
+    view = "setup";
+    persist();
+    render();
+  };
+
+  const persist = () => {
+    saveCurrent(bout && bout.status === "live" ? bout : null);
+    saveBook(book);
+  };
+
+  const commit = (next: Bout, remember = true) => {
+    if (remember && bout) undo.push(structuredClone(bout));
+    bout = next;
+    if (bout.status === "finished" && bout.result) {
+      const entry = toBookEntry(bout);
+      book = [entry, ...book.filter((item) => item.id !== entry.id)];
+      detailId = entry.id;
+      view = "detail";
+      undo = [];
+    }
+    persist();
+    render();
+  };
+
+  const now = () => Date.now();
+
+  const tick = () => {
+    if (bout?.status === "live" && (bout.running || bout.medicalActive?.running)) {
+      const before = bout;
+      const synced = syncBout(bout, now());
+      const periodExpired = synced.remainingMs === 0 && before.remainingMs !== 0;
+      const medicalExpired =
+        before.medicalActive?.running &&
+        (!synced.medicalActive?.running || synced.medicalActive.side !== before.medicalActive.side);
+      const ridingChanged =
+        synced.ridingGreenMs !== bout.ridingGreenMs || synced.ridingRedMs !== bout.ridingRedMs;
+      bout = synced;
+      if (periodExpired || medicalExpired) {
+        persist();
+        render();
+      } else {
+        const clock = root.querySelector("[data-clock]");
+        if (clock) {
+          clock.textContent = formatClock(bout.remainingMs);
+          clock.classList.toggle("low", bout.remainingMs <= 10_000);
+        }
+        if (ridingChanged) {
+          const riding = root.querySelector("[data-riding]");
+          if (riding) riding.textContent = ridingText(bout);
+        }
+        updateMedicalDisplay(bout);
+        const secondTick =
+          Math.floor(synced.remainingMs / 1000) !== Math.floor((synced.remainingMs + 250) / 1000) ||
+          medicalSecondChanged(before, synced);
+        if (secondTick) persist();
+      }
+    }
+    raf = window.requestAnimationFrame(tick);
+  };
+
+  const render = () => {
+    if (bout?.status === "live") bout = syncBout(bout, now());
+    root.innerHTML = "";
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    if (view === "home") shell.append(renderHome());
+    else if (view === "setup") shell.append(renderSetup());
+    else if (view === "live" && bout) shell.append(renderLive(bout));
+    else if (view === "detail") shell.append(renderDetail());
+    else if (view === "roster") shell.append(renderRoster());
+    else if (view === "scouting") shell.append(renderScouting());
+    root.append(shell);
+    if (sheet && bout) root.append(renderSheet(bout));
+  };
+
+  const renderHome = () => {
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    wrap.innerHTML = `
+      <header class="hero">
+        <p class="kicker">Folkstyle</p>
+        <h1>Score Book</h1>
+        <p>Live mat-side scoring for high school and college. The current bout and this session's book stay in this browser.</p>
+      </header>
+    `;
+    const start = button("New bout", "primary block", () => {
+      if (bout?.status === "live" && !window.confirm("A bout is still live. Start a new one and leave the current bout?")) return;
+      draft = emptyDraft(loadRuleset());
+      roster = loadRoster();
+      view = "setup";
+      sheet = null;
+      render();
+    });
+    wrap.append(start);
+    wrap.append(button("Wrestler roster", "block", () => {
+      roster = loadRoster();
+      rosterEditId = null;
+      rosterTeamPage = 0;
+      rosterForm = { name: "", weight: "", teamIndex: 0 };
+      rosterReturnView = "home";
+      view = "roster";
+      render();
+    }));
+    wrap.append(button("Scouting report", "block", () => {
+      book = loadBook();
+      view = "scouting";
+      render();
+    }));
+    if (bout?.status === "live") {
+      wrap.append(button("Resume live bout", "block", () => {
+        view = "live";
+        render();
+      }));
+    }
+    const heading = document.createElement("p");
+    heading.className = "kicker";
+    heading.textContent = "Session scorebook";
+    wrap.append(heading);
+    if (book.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No finished bouts yet.";
+      wrap.append(empty);
+    } else {
+      const list = document.createElement("div");
+      list.className = "book";
+      for (const entry of book) list.append(bookButton(entry));
+      wrap.append(list);
+    }
+    const exportKicker = document.createElement("p");
+    exportKicker.className = "kicker";
+    exportKicker.textContent = "Export";
+    wrap.append(exportKicker);
+    const exportRow = document.createElement("div");
+    exportRow.className = "row export-row";
+    exportRow.append(
+      button("Download CSV", "block flex", () => {
+        book = loadBook();
+        if (book.length === 0) {
+          window.alert("No finished bouts to export. Finish a bout first.");
+          return;
+        }
+        downloadTextFile(exportFilename("csv"), bookToCsv(book), "text/csv;charset=utf-8");
+      }),
+      button("Print summary", "block flex", () => {
+        book = loadBook();
+        if (book.length === 0) {
+          window.alert("No finished bouts to export. Finish a bout first.");
+          return;
+        }
+        openPrintableSummary(bookToPlainText(book));
+      }),
+    );
+    wrap.append(exportRow);
+    return wrap;
+  };
+
+  const renderScouting = () => {
+    book = loadBook();
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    const top = document.createElement("div");
+    top.className = "topbar";
+    top.append(button("Back", "", () => {
+      view = "home";
+      render();
+    }));
+    const title = document.createElement("h1");
+    title.textContent = "Scouting";
+    top.append(title);
+    top.append(document.createElement("span"));
+    wrap.append(top);
+
+    if (book.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "card";
+      empty.innerHTML = `<p class="muted">No finished bouts yet. Finish bouts in the scorebook to build a scouting report.</p>`;
+      wrap.append(empty);
+      return wrap;
+    }
+
+    const report = buildScoutingReport(book);
+    wrap.append(scoutingSummaryCard(report));
+
+    const hasNamedTeams = report.teams.some((team) => team.team !== "—");
+    if (hasNamedTeams) {
+      for (const team of report.teams) {
+        wrap.append(scoutingTeamCard(team));
+      }
+    } else {
+      wrap.append(scoutingWrestlerCard("All wrestlers", report.wrestlers));
+    }
+
+    return wrap;
+  };
+
+  const scoutingSummaryCard = (report: ScoutingReport) => {
+    const card = document.createElement("div");
+    card.className = "card scouting-card";
+    const results = document.createElement("div");
+    results.className = "scouting-results";
+    for (const type of Object.keys(WIN_TYPE_LABELS) as WinType[]) {
+      const count = report.resultCounts[type];
+      if (count === 0) continue;
+      const pill = document.createElement("span");
+      pill.className = "pill";
+      pill.textContent = `${WIN_TYPE_LABELS[type]}: ${count}`;
+      results.append(pill);
+    }
+    card.innerHTML = `
+      <p class="kicker">Session totals</p>
+      <p><strong>${report.boutCount}</strong> bout${report.boutCount === 1 ? "" : "s"} wrestled</p>
+    `;
+    card.append(results);
+    return card;
+  };
+
+  const scoutingTeamCard = (team: ScoutingReport["teams"][number]) => {
+    const card = document.createElement("div");
+    card.className = "card scouting-card";
+    const head = document.createElement("p");
+    head.innerHTML = `<span class="kicker">Team</span><br><strong>${esc(team.team)}</strong>`;
+    card.append(head);
+    card.append(scoutingTeamStats(team));
+    if (team.wrestlers.length > 0) card.append(scoutingWrestlerTable(team.wrestlers));
+    return card;
+  };
+
+  const scoutingTeamStats = (team: ScoutingReport["teams"][number]) => {
+    const grid = document.createElement("div");
+    grid.className = "scouting-stat-grid";
+    const stats: Array<[string, string]> = [
+      ["Bouts", String(team.bouts)],
+      ["W-L", `${team.wins}-${team.losses}`],
+      ["Points scored", String(team.pointsFor)],
+      ["Points allowed", String(team.pointsAgainst)],
+    ];
+    for (const [label, value] of stats) {
+      const cell = document.createElement("div");
+      cell.className = "scouting-stat";
+      cell.innerHTML = `<span>${esc(label)}</span><strong>${esc(value)}</strong>`;
+      grid.append(cell);
+    }
+    return grid;
+  };
+
+  const scoutingWrestlerCard = (title: string, wrestlers: ScoutingReport["wrestlers"]) => {
+    const card = document.createElement("div");
+    card.className = "card scouting-card";
+    const head = document.createElement("p");
+    head.innerHTML = `<span class="kicker">Wrestlers</span><br><strong>${esc(title)}</strong>`;
+    card.append(head);
+    card.append(scoutingWrestlerTable(wrestlers));
+    return card;
+  };
+
+  const scoutingWrestlerTable = (wrestlers: ScoutingReport["wrestlers"]) => {
+    const table = document.createElement("table");
+    table.className = "scouting-table";
+    table.innerHTML = `
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>W-L</th>
+          <th>Bouts</th>
+          <th>PF</th>
+          <th>PA</th>
+        </tr>
+      </thead>
+    `;
+    const body = document.createElement("tbody");
+    for (const w of wrestlers) {
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td>${esc(w.name)}</td>
+        <td>${w.wins}-${w.losses}</td>
+        <td>${w.bouts}</td>
+        <td>${w.pointsFor}</td>
+        <td>${w.pointsAgainst}</td>
+      `;
+      body.append(row);
+    }
+    table.append(body);
+    return table;
+  };
+
+  const bookButton = (entry: BookEntry) => {
+    const item = document.createElement("button");
+    item.className = "book-item";
+    item.type = "button";
+    const winner = entry.winner === "green" ? entry.green.name : entry.red.name;
+    item.innerHTML = `
+      <span>
+        <b>${esc(entry.weight)} · ${esc(entry.green.name)} vs ${esc(entry.red.name)}</b>
+        <span class="muted">${esc(winner)} wins · ${esc(entry.resultLabel)}</span>
+        <span class="muted">${entry.greenScore}-${entry.redScore}</span>
+      </span>
+      <span class="pill">${esc(rulesetLabel(entry.ruleset))}</span>
+    `;
+    item.addEventListener("click", () => {
+      detailId = entry.id;
+      view = "detail";
+      render();
+    });
+    return item;
+  };
+
+  const renderSetup = () => {
+    const wrap = document.createElement("form");
+    wrap.className = "stack";
+    wrap.innerHTML = `
+      <header class="topbar">
+        <button type="button" class="btn ghost" data-back>Book</button>
+        <strong>Bout setup</strong>
+        <span></span>
+      </header>
+      <div class="seg">
+        <button type="button" class="btn" data-rules="nfhs" aria-pressed="${draft.ruleset === "nfhs"}">High School</button>
+        <button type="button" class="btn" data-rules="ncaa" aria-pressed="${draft.ruleset === "ncaa"}">College</button>
+      </div>
+    `;
+    wrap.append(selectField("Weight", "weight", draft.weight, WEIGHTS[draft.ruleset]));
+    wrap.append(textField("Custom weight", "customWeight", draft.customWeight, "Optional"));
+    const greenTeamName = roster.teamNames[draft.greenTeamSlot];
+    const redTeamName = roster.teamNames[draft.greenTeamSlot === 0 ? 1 : 0];
+    const teamBar = document.createElement("div");
+    teamBar.className = "roster-team-bar card";
+    teamBar.innerHTML = `
+      <p class="kicker">Roster teams</p>
+      <div class="roster-team-sides">
+        <span class="pill green-pill">Green · ${esc(greenTeamName)}</span>
+        <button type="button" class="btn" data-swap-teams>Swap green / red teams</button>
+        <span class="pill red-pill">Red · ${esc(redTeamName)}</span>
+      </div>
+    `;
+    wrap.append(teamBar);
+    wrap.append(
+      rosterPickField(
+        `Green — pick from ${greenTeamName} (optional)`,
+        "greenRosterPick",
+        draft.greenRosterPick,
+        wrestlersOnTeam(roster, greenTeamName),
+      ),
+    );
+    wrap.append(textFieldWithRosterClear("Green wrestler", "greenName", draft.greenName, "Name"));
+    wrap.append(textField("Green team or school", "greenTeam", draft.greenTeam, "Team"));
+    wrap.append(
+      rosterPickField(
+        `Red — pick from ${redTeamName} (optional)`,
+        "redRosterPick",
+        draft.redRosterPick,
+        wrestlersOnTeam(roster, redTeamName),
+      ),
+    );
+    wrap.append(textFieldWithRosterClear("Red wrestler", "redName", draft.redName, "Name"));
+    wrap.append(textField("Red team or school", "redTeam", draft.redTeam, "Team"));
+    const rosterLink = button("Edit wrestler roster", "block", () => {
+      readDraft(wrap);
+      roster = loadRoster();
+      rosterEditId = null;
+      rosterTeamPage = 0;
+      rosterForm = { name: "", weight: "", teamIndex: 0 };
+      rosterReturnView = "setup";
+      view = "roster";
+      render();
+    });
+    wrap.append(rosterLink);
+    const go = document.createElement("button");
+    go.className = "btn primary block";
+    go.type = "submit";
+    go.textContent = "Start bout";
+    wrap.append(go);
+    wrap.append(button("Record a forfeit", "block", () => {
+      readDraft(wrap);
+      if (!draftReady()) return;
+      sheet = { kind: "forfeit" };
+      render();
+    }));
+
+    wrap.querySelector("[data-back]")?.addEventListener("click", () => {
+      view = "home";
+      sheet = null;
+      render();
+    });
+    teamBar.querySelector("[data-swap-teams]")?.addEventListener("click", () => {
+      readDraft(wrap);
+      draft.greenTeamSlot = draft.greenTeamSlot === 0 ? 1 : 0;
+      draft.greenRosterPick = "";
+      draft.redRosterPick = "";
+      render();
+    });
+    wrap.querySelectorAll("[data-rules]").forEach((node) => {
+      node.addEventListener("click", () => {
+        readDraft(wrap);
+        draft.ruleset = (node as HTMLElement).dataset.rules === "ncaa" ? "ncaa" : "nfhs";
+        draft.weight = WEIGHTS[draft.ruleset][0];
+        saveRuleset(draft.ruleset);
+        render();
+      });
+    });
+    wrap.querySelectorAll("[data-roster-pick]").forEach((node) => {
+      node.addEventListener("change", () => {
+        readDraft(wrap);
+        const key = (node as HTMLSelectElement).name;
+        const id = String((node as HTMLSelectElement).value);
+        const side = key === "greenRosterPick" ? "green" : "red";
+        if (id) {
+          const wrestler = findRosterWrestler(roster.wrestlers, id);
+          if (wrestler) applyRosterToDraft(side, wrestler);
+          if (side === "green") draft.greenRosterPick = id;
+          else draft.redRosterPick = id;
+        } else if (side === "green") draft.greenRosterPick = "";
+        else draft.redRosterPick = "";
+        render();
+      });
+    });
+    wrap.querySelectorAll("[data-clear-roster-pick]").forEach((node) => {
+      node.addEventListener("input", () => {
+        const name = (node as HTMLInputElement).name;
+        if (name === "greenName") draft.greenRosterPick = "";
+        if (name === "redName") draft.redRosterPick = "";
+      });
+    });
+    wrap.addEventListener("submit", (event) => {
+      event.preventDefault();
+      readDraft(wrap);
+      if (!draftReady()) return;
+      saveRuleset(draft.ruleset);
+      bout = createBout(draftBout());
+      undo = [];
+      period2DesignatedChooser = null;
+      choiceChooser = null;
+      choiceDeferred = false;
+      view = "live";
+      sheet = null;
+      persist();
+      render();
+    });
+    return wrap;
+  };
+
+  const draftReady = () => {
+    const weight = draft.customWeight.trim() || draft.weight;
+    if (!draft.greenName.trim() || !draft.redName.trim() || !weight) {
+      window.alert("Enter both wrestlers and a weight class.");
+      return false;
+    }
+    return true;
+  };
+
+  const draftBout = () => ({
+    ruleset: draft.ruleset,
+    weight: draft.customWeight.trim() || draft.weight,
+    green: { name: draft.greenName, team: draft.greenTeam },
+    red: { name: draft.redName, team: draft.redTeam },
+  });
+
+  const readDraft = (form: HTMLFormElement) => {
+    const data = new FormData(form);
+    draft.weight = String(data.get("weight") ?? draft.weight);
+    draft.customWeight = String(data.get("customWeight") ?? "");
+    draft.greenName = String(data.get("greenName") ?? "");
+    draft.greenTeam = String(data.get("greenTeam") ?? "");
+    draft.redName = String(data.get("redName") ?? "");
+    draft.redTeam = String(data.get("redTeam") ?? "");
+    draft.greenRosterPick = String(data.get("greenRosterPick") ?? draft.greenRosterPick);
+    draft.redRosterPick = String(data.get("redRosterPick") ?? draft.redRosterPick);
+  };
+
+  const applyRosterToDraft = (side: Side, wrestler: RosterWrestler) => {
+    if (side === "green") {
+      draft.greenName = wrestler.name;
+      draft.greenTeam = wrestler.team;
+    } else {
+      draft.redName = wrestler.name;
+      draft.redTeam = wrestler.team;
+    }
+  };
+
+  const renderRoster = () => {
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    const teamPage = rosterTeamPage;
+    const otherTeamPage = teamPage === 0 ? 1 : 0;
+    const teamName = roster.teamNames[teamPage];
+    const otherTeamName = roster.teamNames[otherTeamPage];
+    wrap.innerHTML = `
+      <header class="topbar">
+        <button type="button" class="btn ghost" data-back>Back</button>
+        <strong>${esc(teamName)}</strong>
+        <span class="muted topbar-meta">Team ${teamPage + 1}</span>
+      </header>
+      <div class="card roster-note">
+        <p class="kicker">Sample roster</p>
+        <p class="muted">Fictional schools and wrestlers ship with the app for practice. Add, edit, or remove entries — your list stays in this browser.</p>
+      </div>
+    `;
+
+    const teamEditors = document.createElement("div");
+    teamEditors.className = "stack roster-team-editors";
+    teamEditors.innerHTML = `<p class="kicker">Team name</p>`;
+    const field = textField(`Team ${teamPage + 1}`, `teamName${teamPage}`, teamName, "School or club");
+    field.querySelector("input")?.setAttribute("data-team-name-index", String(teamPage));
+    teamEditors.append(field);
+    wrap.append(teamEditors);
+    teamEditors.querySelector("[data-team-name-index]")?.addEventListener("change", () => {
+      const node = teamEditors.querySelector("[data-team-name-index]") as HTMLInputElement;
+      const value = node.value;
+      roster = renameRosterTeam(roster, teamPage, value);
+      saveRoster(roster);
+      render();
+    });
+
+    const form = document.createElement("form");
+    form.className = "stack roster-form";
+    form.append(textField("Name", "rosterName", rosterForm.name, "Wrestler name"));
+    form.append(textField("Weight class", "rosterWeight", rosterForm.weight, "e.g. 157"));
+    const save = document.createElement("button");
+    save.className = "btn primary block";
+    save.type = "submit";
+    save.textContent = rosterEditId ? "Save changes" : `Add to ${teamName}`;
+    form.append(save);
+    if (rosterEditId) {
+      form.append(button("Cancel edit", "ghost block", () => {
+        rosterEditId = null;
+        rosterForm = { name: "", weight: "", teamIndex: teamPage };
+        render();
+      }));
+    }
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const wrestlerTeamIndex = (rosterEditId ? rosterForm.teamIndex : teamPage) as 0 | 1;
+      const entry = {
+        name: String(data.get("rosterName") ?? ""),
+        team: roster.teamNames[wrestlerTeamIndex] ?? roster.teamNames[teamPage],
+        weight: String(data.get("rosterWeight") ?? ""),
+      };
+      if (!entry.name.trim()) {
+        window.alert("Enter a wrestler name.");
+        return;
+      }
+      const wrestlers = rosterEditId
+        ? updateRosterWrestler(roster.wrestlers, rosterEditId, entry)
+        : addRosterWrestler(roster.wrestlers, entry);
+      roster = patchRosterWrestlers(roster, wrestlers);
+      saveRoster(roster);
+      rosterEditId = null;
+      rosterForm = { name: "", weight: "", teamIndex: teamPage };
+      render();
+    });
+    wrap.append(form);
+
+    const groups = groupWrestlersByTeamAndWeight(roster);
+    const group =
+      groups.find((g) => g.team === teamName) ??
+      groups[teamPage] ?? { team: teamName, weightGroups: [] as ReturnType<typeof groupWrestlersByTeamAndWeight>[0]["weightGroups"] };
+
+    const section = document.createElement("section");
+    section.className = "roster-team-section";
+    const heading = document.createElement("h2");
+    heading.className = "roster-team-heading";
+    heading.textContent = "Weight classes";
+    section.append(heading);
+    const list = document.createElement("div");
+    list.className = "roster-list";
+    const hasWrestlersOnTeam = group.weightGroups.some((wg) => wg.wrestlers.length > 0);
+    if (!hasWrestlersOnTeam) {
+      const emptyTeam = document.createElement("p");
+      emptyTeam.className = "muted";
+      emptyTeam.textContent = "No wrestlers on this team yet.";
+      list.append(emptyTeam);
+    }
+    for (const weightGroup of group.weightGroups) {
+      if (weightGroup.wrestlers.length === 0) continue;
+      const weightHeading = document.createElement("h3");
+      weightHeading.className = "roster-weight-heading";
+      weightHeading.textContent = weightGroup.displayLabel;
+      list.append(weightHeading);
+      for (const wrestler of weightGroup.wrestlers) {
+        const row = document.createElement("div");
+        row.className = "roster-row";
+        row.innerHTML = `
+            <div class="roster-meta">
+              <strong>${esc(wrestler.name)}</strong>
+            </div>
+            <div class="row roster-actions">
+              <button type="button" class="btn" data-edit>Edit</button>
+              <button type="button" class="btn danger" data-delete>Remove</button>
+            </div>
+          `;
+        row.querySelector("[data-edit]")?.addEventListener("click", () => {
+          rosterEditId = wrestler.id;
+          const ti = roster.teamNames.indexOf(wrestler.team) as 0 | 1;
+          rosterForm = {
+            name: wrestler.name,
+            weight: wrestler.weight,
+            teamIndex: ti >= 0 ? ti : teamPage,
+          };
+          if (ti >= 0 && ti !== teamPage) rosterTeamPage = ti;
+          render();
+        });
+        row.querySelector("[data-delete]")?.addEventListener("click", () => {
+          if (!window.confirm(`Remove ${wrestler.name} from the roster?`)) return;
+          roster = patchRosterWrestlers(roster, removeRosterWrestler(roster.wrestlers, wrestler.id));
+          saveRoster(roster);
+          if (rosterEditId === wrestler.id) {
+            rosterEditId = null;
+            rosterForm = { name: "", weight: "", teamIndex: teamPage };
+          }
+          render();
+        });
+        list.append(row);
+      }
+      const quickAddWeight = button(`Add at ${weightGroup.displayLabel}`, "ghost block roster-add-weight", () => {
+        rosterEditId = null;
+        rosterForm = {
+          name: "",
+          weight: weightGroup.weightClass,
+          teamIndex: teamPage,
+        };
+        render();
+        form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+      list.append(quickAddWeight);
+    }
+    const quickAdd = button(`Add wrestler to ${teamName}`, "ghost block", () => {
+      rosterEditId = null;
+      rosterForm = { name: "", weight: "", teamIndex: teamPage };
+      render();
+      form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    section.append(list);
+    section.append(quickAdd);
+    wrap.append(section);
+
+    const switchLabel =
+      teamPage === 0
+        ? `Team 2 roster · ${otherTeamName}`
+        : `Team 1 roster · ${otherTeamName}`;
+    wrap.append(
+      button(switchLabel, "block roster-team-nav", () => {
+        rosterTeamPage = otherTeamPage;
+        rosterEditId = null;
+        rosterForm = { name: "", weight: "", teamIndex: otherTeamPage };
+        render();
+      }),
+    );
+
+    wrap.querySelector("[data-back]")?.addEventListener("click", () => {
+      view = rosterReturnView;
+      render();
+    });
+    return wrap;
+  };
+
+  const renderLive = (live: Bout) => {
+    const total = scores(live);
+    const period = currentPeriod(live);
+    const wrap = document.createElement("div");
+    wrap.className = "board";
+    wrap.innerHTML = `
+      <header class="topbar topbar-live">
+        <button type="button" class="btn ghost" data-home>Book</button>
+        <button type="button" class="btn ghost" data-setup-back>Back</button>
+        <span class="muted topbar-meta">${esc(live.weight)} · ${esc(rulesetLabel(live.ruleset))}</span>
+        <button type="button" class="btn ghost" data-undo ${undo.length ? "" : "disabled"}>Undo</button>
+      </header>
+      <div class="names">
+        <div class="side-name"><strong class="green-text">${esc(live.green.name)}</strong><span>${esc(live.green.team || "Green")}</span></div>
+        <span></span>
+        <div class="side-name red"><strong class="red-text">${esc(live.red.name)}</strong><span>${esc(live.red.team || "Red")}</span></div>
+      </div>
+      <div class="scores">
+        <div class="score green-text">${total.green}</div>
+        <div class="clockbox">
+          <div class="clock ${live.remainingMs <= 10_000 ? "low" : ""}" data-clock>${formatClock(live.remainingMs)}</div>
+          <div class="period-label">${esc(period.label)}</div>
+        </div>
+        <div class="score red red-text">${total.red}</div>
+      </div>
+    `;
+
+    if (live.ruleset === "ncaa") {
+      const riding = document.createElement("div");
+      riding.className = "riding";
+      riding.dataset.riding = "true";
+      riding.textContent = ridingText(live);
+      wrap.append(riding);
+    }
+
+    if (live.pending) wrap.append(renderBanner(live));
+
+    const controls = document.createElement("div");
+    controls.className = "controls";
+    controls.append(button(live.running ? "Pause" : "Start", "primary", () => {
+      if (!bout) return;
+      commit(setRunning(bout, !bout.running, now()), false);
+    }));
+    controls.append(button("End period", "", () => {
+      if (!bout) return;
+      const synced = syncBout(bout, now());
+      if (synced.remainingMs > 0 && !window.confirm("End this period before the clock reaches zero?")) return;
+      const next = endPeriod(synced, now());
+      commit(next, false);
+      if (next.status === "live") {
+        openChoiceSheet();
+        render();
+      }
+    }));
+    wrap.append(controls);
+    wrap.append(renderMedicalPanel(live));
+
+    const pads = document.createElement("div");
+    pads.className = "pads";
+    pads.append(renderPad(live, "green"));
+    pads.append(renderPad(live, "red"));
+    wrap.append(pads);
+
+    const pos = document.createElement("div");
+    pos.className = "pos";
+    if (periodChoiceSheetAvailable(period)) {
+      pos.append(button("Wrestler's choice", "", () => {
+        openChoiceSheet();
+        render();
+      }));
+    }
+    pos.append(posButton("Neutral", "neutral", live.position));
+    pos.append(posButton("Green top", "green", live.position));
+    pos.append(posButton("Red top", "red", live.position));
+    wrap.append(pos);
+
+    wrap.append(renderSheetTable(live));
+    wrap.append(button("Match actions", "block", () => {
+      sheet = { kind: "end" };
+      render();
+    }));
+
+    wrap.querySelector("[data-home]")?.addEventListener("click", () => {
+      view = "home";
+      sheet = null;
+      persist();
+      render();
+    });
+    wrap.querySelector("[data-setup-back]")?.addEventListener("click", () => returnLiveToSetup());
+    wrap.querySelector("[data-undo]")?.addEventListener("click", () => {
+      const previous = undo.pop();
+      if (!previous) return;
+      bout = previous;
+      persist();
+      render();
+    });
+    return wrap;
+  };
+
+  const renderMedicalPanel = (live: Bout) => {
+    const panel = document.createElement("section");
+    panel.className = "medical";
+    panel.dataset.medical = "true";
+    const active = live.medicalActive;
+    panel.innerHTML = `
+      <p class="kicker">Injury & blood</p>
+      ${active?.running ? `<div class="medical-active" data-medical-banner><strong>${esc(medicalActiveText(live))}</strong></div>` : ""}
+      <div class="medical-grid">
+        ${medicalRow(live, "green")}
+        ${medicalRow(live, "red")}
+      </div>
+    `;
+    panel.querySelectorAll("[data-med-start]").forEach((node) => {
+      node.addEventListener("click", () => {
+        if (!bout) return;
+        const el = node as HTMLElement;
+        const side = el.dataset.side === "red" ? "red" : "green";
+        const kind = el.dataset.kind === "blood" ? "blood" : "injury";
+        const running =
+          bout.medicalActive?.running &&
+          bout.medicalActive.side === side &&
+          bout.medicalActive.kind === kind;
+        const next = running
+          ? stopMedicalClock(bout, now())
+          : startMedicalClock(bout, side, kind as MedicalKind, now());
+        commit(next, false);
+      });
+    });
+    return panel;
+  };
+
+  const medicalRow = (live: Bout, side: Side) => {
+    const name = side === "green" ? live.green.name : live.red.name;
+    const injury = live.injuryRemainingMs[side];
+    const blood = live.bloodRemainingMs[side];
+    const active = live.medicalActive;
+    const injuryRunning = active?.running && active.side === side && active.kind === "injury";
+    const bloodRunning = active?.running && active.side === side && active.kind === "blood";
+    return `
+      <div class="medical-side ${side}">
+        <div class="medical-name ${side}-text">${esc(name)}</div>
+        <div class="medical-times">
+          <span class="medical-time ${injury <= 0 ? "expired" : ""} ${injuryRunning ? "live" : ""}" data-med-injury="${side}">
+            ${injury <= 0 ? "Injury expired" : `Injury ${formatClock(injury)}`}
+          </span>
+          <span class="medical-time ${blood <= 0 ? "expired" : ""} ${bloodRunning ? "live" : ""}" data-med-blood="${side}">
+            ${blood <= 0 ? "Blood expired" : `${medicalClockLabel("blood", live.ruleset)} ${formatClock(blood)}`}
+          </span>
+        </div>
+        <div class="medical-actions">
+          <button type="button" class="btn medical-btn" data-med-start data-side="${side}" data-kind="injury" ${injury <= 0 ? "disabled" : ""} aria-pressed="${injuryRunning ? "true" : "false"}">${injuryRunning ? "Stop injury" : "Injury"}</button>
+          <button type="button" class="btn medical-btn" data-med-start data-side="${side}" data-kind="blood" ${blood <= 0 ? "disabled" : ""} aria-pressed="${bloodRunning ? "true" : "false"}">${bloodRunning ? "Stop blood" : "Blood"}</button>
+        </div>
+      </div>
+    `;
+  };
+
+  const posButton = (label: string, position: Position, current: Position) => {
+    return button(label, "", () => {
+      if (!bout) return;
+      commit(setPosition(syncBout(bout, now()), position), false);
+    }, current === position);
+  };
+
+  const renderPad = (live: Bout, side: Side) => {
+    const pad = document.createElement("div");
+    pad.className = `pad ${side}`;
+    const add = (label: string, points: string, onClick: () => void) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.innerHTML = `${label}<small>${points}</small>`;
+      btn.addEventListener("click", onClick);
+      pad.append(btn);
+    };
+    add("Takedown", "3", () => bout && commit(scoreMove(bout, side, "takedown", now())));
+    add("Escape", "1", () => bout && commit(scoreMove(bout, side, "escape", now())));
+    add("Reversal", "2", () => bout && commit(scoreMove(bout, side, "reversal", now())));
+    add("Near fall", live.ruleset === "ncaa" ? "2 · 3 · 4" : "2 · 3", () => {
+      sheet = { kind: "near", side };
+      render();
+    });
+    add("Stalling", stallHint(live, side), () => bout && commit(scoreStalling(bout, side, now())));
+    add("Penalty", "chart", () => {
+      sheet = { kind: "penalty", side };
+      render();
+    });
+    add("Caution", cautionHint(live, side), () => bout && commit(scoreCaution(bout, side, now())));
+    add("Pin", "fall", () => {
+      if (!bout) return;
+      if (!window.confirm(`Award the fall to ${sideName(bout, side)}?`)) return;
+      commit(recordPin(bout, side, now()));
+    });
+    return pad;
+  };
+
+  const renderBanner = (live: Bout) => {
+    const banner = document.createElement("div");
+    banner.className = "banner";
+    const text = document.createElement("strong");
+    text.textContent = pendingText(live);
+    banner.append(text);
+    const row = document.createElement("div");
+    row.className = "row";
+    if (live.pending === "period") {
+      row.append(button("Continue", "primary", () => {
+        if (!bout) return;
+        const synced = syncBout(bout, now());
+        if (currentPeriod(synced).kind === "ultimate" && synced.position === "neutral" && !leader(synced)) {
+          openChoiceSheet();
+          render();
+          return;
+        }
+        const next = endPeriod(synced, now());
+        commit(next, false);
+        if (next.status === "live") {
+          openChoiceSheet();
+          render();
+        }
+      }));
+    } else if (live.pending === "tech" || live.pending === "sudden" || live.pending === "dq-stall" || live.pending === "dq-chart") {
+      row.append(button("Confirm", "primary", () => bout && commit(confirmPending(bout, now()))));
+      row.append(button("Keep wrestling", "", () => bout && commit(dismissPending(bout), false)));
+    }
+    banner.append(row);
+    return banner;
+  };
+
+  const renderSheetTable = (live: Bout) => {
+    const table = document.createElement("table");
+    const periods = live.periods;
+    table.innerHTML = `
+      <thead><tr><th>Wrestler</th>${periods.map((period) => `<th>${esc(period.short)}</th>`).join("")}<th>Pts</th></tr></thead>
+      <tbody>
+        <tr><td class="green-text">${esc(live.green.name)}</td>${periods.map((period) => `<td class="note">${esc(periodNotation(live, "green", period.id) || "—")}</td>`).join("")}<td>${scores(live).green}</td></tr>
+        <tr><td class="red-text">${esc(live.red.name)}</td>${periods.map((period) => `<td class="note">${esc(periodNotation(live, "red", period.id) || "—")}</td>`).join("")}<td>${scores(live).red}</td></tr>
+      </tbody>
+    `;
+    return table;
+  };
+
+  const renderDetail = () => {
+    const entry = book.find((item) => item.id === detailId) ?? book[0];
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    if (!entry) {
+      wrap.append(button("Back to book", "block", () => {
+        view = "home";
+        render();
+      }));
+      return wrap;
+    }
+    const winner = entry.winner === "green" ? entry.green : entry.red;
+    wrap.innerHTML = `
+      <header class="topbar">
+        <button type="button" class="btn ghost" data-home>Book</button>
+        <span class="muted">${esc(entry.weight)} · ${esc(rulesetLabel(entry.ruleset))}</span>
+        <span></span>
+      </header>
+      <section class="hero">
+        <p class="kicker">${esc(entry.resultLabel)}</p>
+        <h1>${esc(winner.name)}</h1>
+        <div class="result-score"><span class="green-text">${entry.greenScore}</span> – <span class="red-text">${entry.redScore}</span></div>
+        <p>${esc(entry.green.name)} (${esc(entry.green.team || "Green")}) vs ${esc(entry.red.name)} (${esc(entry.red.team || "Red")})</p>
+      </section>
+    `;
+    const table = document.createElement("table");
+    table.innerHTML = `
+      <thead><tr><th>Wrestler</th>${entry.periods.map((period) => `<th>${esc(period.short)}</th>`).join("")}<th>Pts</th></tr></thead>
+      <tbody>
+        <tr><td class="green-text">${esc(entry.green.name)}</td>${entry.periods.map((period) => `<td class="note">${esc(period.green || "—")}</td>`).join("")}<td>${entry.greenScore}</td></tr>
+        <tr><td class="red-text">${esc(entry.red.name)}</td>${entry.periods.map((period) => `<td class="note">${esc(period.red || "—")}</td>`).join("")}<td>${entry.redScore}</td></tr>
+      </tbody>
+    `;
+    wrap.append(table);
+    wrap.append(button("Delete from book", "danger block", () => {
+      if (!window.confirm("Delete this bout from the session scorebook?")) return;
+      book = book.filter((item) => item.id !== entry.id);
+      persist();
+      view = "home";
+      render();
+    }));
+    wrap.querySelector("[data-home]")?.addEventListener("click", () => {
+      view = "home";
+      render();
+    });
+    return wrap;
+  };
+
+  const renderSheet = (live: Bout) => {
+    const back = document.createElement("div");
+    back.className = "sheet-back";
+    const panel = document.createElement("div");
+    panel.className = "sheet";
+    const close = () => {
+      sheet = null;
+      render();
+    };
+    back.addEventListener("click", (event) => {
+      if (event.target === back) close();
+    });
+
+    if (sheet?.kind === "near") {
+      panel.innerHTML = `<h2>Near fall · ${esc(sideName(live, sheet.side))}</h2>`;
+      for (const points of nearFallChoices(live.ruleset)) {
+        panel.append(button(`Near fall ${points}`, "block", () => {
+          const side = sheet?.kind === "near" ? sheet.side : null;
+          sheet = null;
+          if (side && bout) commit(scoreNearFall(bout, side, points, now()));
+        }));
+      }
+    } else if (sheet?.kind === "penalty") {
+      panel.innerHTML = `<h2>Penalty · ${esc(sideName(live, sheet.side))}</h2>`;
+      for (const penalty of PENALTIES) {
+        panel.append(button(penalty.label, "block", () => {
+          const side = sheet?.kind === "penalty" ? sheet.side : null;
+          sheet = null;
+          if (side && bout) commit(scorePenalty(bout, side, penalty.type, now()));
+        }));
+      }
+    } else if (sheet?.kind === "choice") {
+      const period = currentPeriod(live);
+      const allowsNeutral = period.kind === "regulation" || period.kind === "sudden";
+      const allowsDefer = period.id === "p2" || period.id === "p3" || period.kind === "tiebreak";
+      const needsChooserPick =
+        choiceChooser == null &&
+        (period.id === "p2" || period.id === "p3" || period.kind === "tiebreak");
+
+      const start = (position: Position) => {
+        if (!bout) return;
+        sheet = null;
+        choiceChooser = null;
+        choiceDeferred = false;
+        commit(setPosition(syncBout(bout, now()), position), false);
+      };
+
+      panel.innerHTML = `<h2>${esc(period.label)}</h2>`;
+
+      if (period.kind === "ultimate") {
+        panel.innerHTML += `<p class="muted">The offensive wrestler starts on top. If nobody scores, that wrestler wins by riding the period out.</p>`;
+        panel.append(button(`${live.green.name} on top`, "block", () => start("green")));
+        panel.append(button(`${live.red.name} on top`, "block", () => start("red")));
+      } else if (needsChooserPick) {
+        panel.innerHTML += `<p class="muted">Tap the wrestler who has the choice for this period.</p>`;
+        const pickChooser = (side: Side) => {
+          choiceChooser = side;
+          if (period.id === "p2") period2DesignatedChooser = side;
+          render();
+        };
+        panel.append(button(live.green.name, "block", () => pickChooser("green")));
+        panel.append(button(live.red.name, "block", () => pickChooser("red")));
+      } else {
+        const chooser = choiceChooser ?? "green";
+        panel.innerHTML += `<p class="choice-heading"><strong class="${chooser}-text">${esc(sideName(live, chooser))}</strong> has the choice</p>`;
+        if (choiceDeferred) {
+          const deferredNote = document.createElement("p");
+          deferredNote.className = "muted";
+          deferredNote.textContent = `${sideName(live, chooser)} chooses after the defer.`;
+          panel.append(deferredNote);
+        }
+        if (allowsDefer && !choiceDeferred && choiceChooser) {
+          panel.append(button("Defer", "block", () => {
+            if (!choiceChooser) return;
+            choiceChooser = otherSide(choiceChooser);
+            choiceDeferred = true;
+            render();
+          }));
+        }
+        if (allowsNeutral) panel.append(button("Neutral", "block", () => start("neutral")));
+        panel.append(button(`${live.green.name} on top`, "block", () => start("green")));
+        panel.append(button(`${live.red.name} on top`, "block", () => start("red")));
+      }
+    } else if (sheet?.kind === "end") {
+      panel.innerHTML = `<h2>End match</h2>`;
+      const finish = (winner: Side, winType: WinType) => {
+        sheet = null;
+        if (bout) commit(finishBout(bout, winner, winType, now()));
+      };
+      const win = leader(live);
+      if (win) {
+        panel.append(button(`Confirm ${resultWord(live)}`, "primary block", () => {
+          const winner = leader(live);
+          if (!winner || !bout) return;
+          const total = scores(bout);
+          const gap = Math.abs(total.green - total.red);
+          const type: WinType = gap >= 15 ? "tech" : gap >= 8 ? "major" : "decision";
+          finish(winner, type);
+        }));
+      }
+      panel.append(button(`Technical fall · ${live.green.name}`, "block", () => finish("green", "tech")));
+      panel.append(button(`Technical fall · ${live.red.name}`, "block", () => finish("red", "tech")));
+      panel.append(button(`Default · ${live.green.name} wins`, "block", () => finish("green", "default")));
+      panel.append(button(`Default · ${live.red.name} wins`, "block", () => finish("red", "default")));
+      panel.append(button(`Disqualification · ${live.green.name} wins`, "block", () => finish("green", "dq")));
+      panel.append(button(`Disqualification · ${live.red.name} wins`, "block", () => finish("red", "dq")));
+      panel.append(button(`Forfeit · ${live.green.name} wins`, "block", () => finish("green", "forfeit")));
+      panel.append(button(`Forfeit · ${live.red.name} wins`, "block", () => finish("red", "forfeit")));
+    } else if (sheet?.kind === "forfeit") {
+      panel.innerHTML = `<h2>Forfeit</h2>`;
+      const saveForfeit = (winner: Side) => {
+        const created = createBout(draftBout());
+        sheet = null;
+        bout = created;
+        commit(finishBout(created, winner, "forfeit", now()), false);
+      };
+      panel.append(button(`${draft.greenName || "Green"} wins by forfeit`, "block", () => saveForfeit("green")));
+      panel.append(button(`${draft.redName || "Red"} wins by forfeit`, "block", () => saveForfeit("red")));
+    }
+
+    panel.append(button("Close", "ghost block", close));
+    back.append(panel);
+    return back;
+  };
+
+  render();
+  raf = window.requestAnimationFrame(tick);
+  window.addEventListener("beforeunload", () => {
+    if (bout?.status === "live") {
+      bout = syncBout(bout, now());
+      persist();
+    }
+  });
+  void raf;
+}
+
+function emptyDraft(ruleset: Ruleset): SetupDraft {
+  return {
+    ruleset,
+    weight: WEIGHTS[ruleset][0],
+    customWeight: "",
+    greenName: "",
+    greenTeam: "",
+    redName: "",
+    redTeam: "",
+    greenRosterPick: "",
+    redRosterPick: "",
+    greenTeamSlot: 0,
+  };
+}
+
+function button(label: string, extra: string, onClick: () => void, pressed?: boolean): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = `btn ${extra}`.trim();
+  btn.textContent = label;
+  if (pressed != null) btn.setAttribute("aria-pressed", pressed ? "true" : "false");
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+function textField(label: string, name: string, value: string, placeholder: string): HTMLLabelElement {
+  const field = document.createElement("label");
+  field.className = "field";
+  field.innerHTML = `<span>${esc(label)}</span><input name="${esc(name)}" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" />`;
+  return field;
+}
+
+function selectField(label: string, name: string, value: string, options: string[]): HTMLLabelElement {
+  const field = document.createElement("label");
+  field.className = "field";
+  const select = options.map((option) => `<option value="${esc(option)}" ${option === value ? "selected" : ""}>${esc(option)}</option>`).join("");
+  field.innerHTML = `<span>${esc(label)}</span><select name="${esc(name)}">${select}</select>`;
+  return field;
+}
+
+function rosterPickField(
+  label: string,
+  name: string,
+  value: string,
+  wrestlers: RosterWrestler[],
+): HTMLLabelElement {
+  const field = document.createElement("label");
+  field.className = "field";
+  const sorted = sortWrestlersByWeightClass(wrestlers);
+  const options = [
+    `<option value="">Type a name below or choose…</option>`,
+    ...sorted.map(
+      (w) => `<option value="${esc(w.id)}" ${w.id === value ? "selected" : ""}>${esc(rosterPickLabel(w))}</option>`,
+    ),
+  ].join("");
+  field.innerHTML = `<span>${esc(label)}</span><select name="${esc(name)}" data-roster-pick>${options}</select>`;
+  return field;
+}
+
+function textFieldWithRosterClear(
+  label: string,
+  name: string,
+  value: string,
+  placeholder: string,
+): HTMLLabelElement {
+  const field = textField(label, name, value, placeholder);
+  field.querySelector("input")?.setAttribute("data-clear-roster-pick", "true");
+  return field;
+}
+
+function esc(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function sideName(bout: Bout, side: Side): string {
+  return side === "green" ? bout.green.name : bout.red.name;
+}
+
+function stallHint(bout: Bout, side: Side): string {
+  const count = bout.stalling[side];
+  if (count === 0) return "warning next";
+  if (count === 1 || count === 2) return "1 pt next";
+  if (count === 3) return "2 pts next";
+  return "DQ next";
+}
+
+function cautionHint(bout: Bout, side: Side): string {
+  return bout.cautions[side] < 2 ? "no point" : "1 pt next";
+}
+
+function ridingText(bout: Bout): string {
+  const advantage = ridingAdvantage(bout);
+  const phase = bout.ridingPhase === "overtime" ? "OT riding" : "Riding";
+  if (!advantage.side) return `${phase} even · G ${formatRiding(bout.ridingGreenMs)} · R ${formatRiding(bout.ridingRedMs)}`;
+  const name = advantage.side === "green" ? bout.green.name : bout.red.name;
+  return `${phase} ${name} +${formatRiding(advantage.ms)} · G ${formatRiding(bout.ridingGreenMs)} · R ${formatRiding(bout.ridingRedMs)}`;
+}
+
+function pendingText(bout: Bout): string {
+  if (bout.pending === "period" && currentPeriod(bout).kind === "ultimate") {
+    return "Ultimate tiebreaker ended with no score. Put the offensive wrestler on top, then continue so the ride-out can be awarded.";
+  }
+  if (bout.pending === "period") return `${currentPeriod(bout).label} is over.`;
+  if (bout.pending === "tech" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} has a 15-point lead. Confirm the technical fall when the action is over.`;
+  if (bout.pending === "sudden" && bout.pendingSide) return `Sudden victory: ${sideName(bout, bout.pendingSide)} scored. Confirm the win, or keep wrestling if near fall is still coming.`;
+  if (bout.pending === "dq-stall" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} has a fifth stalling call.`;
+  if (bout.pending === "dq-chart" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} reached the fourth penalty-chart offense.`;
+  return "";
+}
+
+function medicalActiveText(bout: Bout): string {
+  const active = bout.medicalActive;
+  if (!active?.running) return "";
+  const name = active.side === "green" ? bout.green.name : bout.red.name;
+  const kind = active.kind === "injury" ? "injury" : "blood";
+  const left =
+    active.kind === "injury"
+      ? bout.injuryRemainingMs[active.side]
+      : bout.bloodRemainingMs[active.side];
+  return `${name} · ${kind} clock · ${formatClock(left)} left`;
+}
+
+function updateMedicalDisplay(bout: Bout): void {
+  const panel = document.querySelector("[data-medical]");
+  if (!panel) return;
+  for (const side of ["green", "red"] as const) {
+    const injury = panel.querySelector(`[data-med-injury="${side}"]`);
+    const blood = panel.querySelector(`[data-med-blood="${side}"]`);
+    const injuryMs = bout.injuryRemainingMs[side];
+    const bloodMs = bout.bloodRemainingMs[side];
+    const active = bout.medicalActive;
+    const injuryRunning = active?.running && active.side === side && active.kind === "injury";
+    const bloodRunning = active?.running && active.side === side && active.kind === "blood";
+    if (injury) {
+      injury.textContent = injuryMs <= 0 ? "Injury expired" : `Injury ${formatClock(injuryMs)}`;
+      injury.classList.toggle("expired", injuryMs <= 0);
+      injury.classList.toggle("live", !!injuryRunning);
+    }
+    if (blood) {
+      blood.textContent =
+        bloodMs <= 0
+          ? "Blood expired"
+          : `${medicalClockLabel("blood", bout.ruleset)} ${formatClock(bloodMs)}`;
+      blood.classList.toggle("expired", bloodMs <= 0);
+      blood.classList.toggle("live", !!bloodRunning);
+    }
+  }
+  const banner = panel.querySelector("[data-medical-banner]");
+  if (bout.medicalActive?.running) {
+    if (banner) banner.innerHTML = `<strong>${esc(medicalActiveText(bout))}</strong>`;
+  }
+}
+
+function medicalSecondChanged(before: Bout, after: Bout): boolean {
+  if (!after.medicalActive?.running) return false;
+  const side = after.medicalActive.side;
+  const kind = after.medicalActive.kind;
+  const key = kind === "injury" ? "injuryRemainingMs" : "bloodRemainingMs";
+  return Math.floor(after[key][side] / 1000) !== Math.floor(before[key][side] / 1000);
+}
+
+function resultWord(bout: Bout): string {
+  const total = scores(bout);
+  const gap = Math.abs(total.green - total.red);
+  if (gap >= 15) return "technical fall";
+  if (gap >= 8) return "major decision";
+  return "decision";
+}
+
+function periodChoiceSheetAvailable(period: PeriodSpec): boolean {
+  return period.id === "p2" || period.id === "p3" || period.kind === "tiebreak";
+}
+
+function rosterPickIdForWrestler(roster: RosterState, name: string, team: string): string {
+  const exact = roster.wrestlers.find((w) => w.name === name && w.team === team);
+  if (exact) return exact.id;
+  const byName = roster.wrestlers.find((w) => w.name === name);
+  return byName?.id ?? "";
+}
+
+function boutToSetupDraft(bout: Bout, roster: RosterState): SetupDraft {
+  const weights = WEIGHTS[bout.ruleset];
+  const listed = weights.includes(bout.weight);
+  const greenIdx = roster.teamNames.indexOf(bout.green.team);
+  const greenTeamSlot: 0 | 1 = greenIdx === 1 ? 1 : 0;
+  return {
+    ruleset: bout.ruleset,
+    weight: listed ? bout.weight : weights[0],
+    customWeight: listed ? "" : bout.weight,
+    greenName: bout.green.name,
+    greenTeam: bout.green.team,
+    redName: bout.red.name,
+    redTeam: bout.red.team,
+    greenRosterPick: rosterPickIdForWrestler(roster, bout.green.name, bout.green.team),
+    redRosterPick: rosterPickIdForWrestler(roster, bout.red.name, bout.red.team),
+    greenTeamSlot,
+  };
+}
