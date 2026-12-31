@@ -96,6 +96,17 @@ export function removeBoutTeamPoints(entries: TeamScoreEntry[], boutId: string):
   return entries.filter((item) => !(item.kind === "bout" && item.boutId === boutId));
 }
 
+/** Re-award dual-meet points after a finished bout's result is corrected. */
+export function replaceBoutTeamPoints(
+  entries: TeamScoreEntry[],
+  bout: BookEntry,
+  teamNames: [string, string],
+): TeamScoreEntry[] {
+  const previous = entries.find((item) => item.kind === "bout" && item.boutId === bout.id);
+  const without = removeBoutTeamPoints(entries, bout.id);
+  return awardTeamPointsForBout(without, bout, teamNames, previous?.recordedAt ?? bout.finishedAt);
+}
+
 export function parseDeductionPoints(raw: string | number): number | null {
   const value = typeof raw === "number" ? raw : Number(String(raw).trim());
   if (!Number.isInteger(value) || value <= 0) return null;

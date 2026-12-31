@@ -121,6 +121,8 @@ export interface Bout {
   bloodRemainingMs: Record<Side, number>;
   medicalActive: ActiveMedicalClock | null;
   startedAt: string;
+  /** Position at the start of each period, before scoring in that period. */
+  periodStarts: Record<string, Position>;
 }
 
 export interface BookEntry {
@@ -137,6 +139,7 @@ export interface BookEntry {
   resultLabel: string;
   periods: Array<{ id: string; short: string; green: string; red: string }>;
   actions: ScoreAction[];
+  periodStarts?: Record<string, Position>;
 }
 
 const PENALTY_LABEL: Record<PenaltyType, string> = {
@@ -203,13 +206,14 @@ export function createBout(input: {
     bloodRemainingMs: { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS },
     medicalActive: null,
     startedAt: new Date(input.now ?? Date.now()).toISOString(),
+    periodStarts: { p1: "neutral" },
   };
 }
 
 export function normalizeBout(raw: Bout): Bout {
   const injury = raw.injuryRemainingMs ?? { green: INJURY_LIMIT_MS, red: INJURY_LIMIT_MS };
   const blood = raw.bloodRemainingMs ?? { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS };
-  return {
+  const next: Bout = {
     ...raw,
     injuryRemainingMs: {
       green: injury.green ?? INJURY_LIMIT_MS,
@@ -220,7 +224,10 @@ export function normalizeBout(raw: Bout): Bout {
       red: blood.red ?? BLOOD_LIMIT_MS,
     },
     medicalActive: raw.medicalActive ?? null,
+    periodStarts: raw.periodStarts ?? {},
   };
+  next.periodStarts = filledPeriodStarts(next);
+  return next;
 }
 
 function medicalRemaining(bout: Bout, side: Side, kind: MedicalKind): number {
@@ -346,6 +353,74 @@ function cloneBout(bout: Bout): Bout {
   return structuredClone(bout);
 }
 
+function rememberOpenPeriodStart(bout: Bout): void {
+  if (!bout.periodStarts) bout.periodStarts = {};
+  const periodId = currentPeriod(bout).id;
+  if (!bout.actions.some((action) => action.periodId === periodId)) {
+    bout.periodStarts[periodId] = bout.position;
+  }
+}
+
+function rememberScoringPeriodStart(bout: Bout): void {
+  if (!bout.periodStarts) bout.periodStarts = {};
+  const periodId = currentPeriod(bout).id;
+  if (bout.periodStarts[periodId] == null && !bout.actions.some((action) => action.periodId === periodId)) {
+    bout.periodStarts[periodId] = bout.position;
+  }
+}
+
+function inferPeriodStart(actions: ScoreAction[]): Position | null {
+  for (const action of actions) {
+    if (action.kind === "takedown") return "neutral";
+    if (action.kind === "escape" || action.kind === "reversal") return otherSide(action.actor);
+    if (action.kind === "nearfall" || action.kind === "pin") return action.actor;
+  }
+  return null;
+}
+
+function filledPeriodStarts(bout: Bout): Record<string, Position> {
+  const starts: Record<string, Position> = { ...(bout.periodStarts ?? {}) };
+  const currentId = currentPeriod(bout).id;
+  for (const period of bout.periods) {
+    if (starts[period.id]) continue;
+    const periodActions = bout.actions.filter((action) => action.periodId === period.id);
+    const inferred = inferPeriodStart(periodActions);
+    if (inferred) {
+      starts[period.id] = inferred;
+      continue;
+    }
+    if (period.id === currentId && periodActions.length === 0) {
+      starts[period.id] = bout.position;
+      continue;
+    }
+    if (
+      period.id === currentId &&
+      !periodActions.some((action) =>
+        action.kind === "takedown" ||
+        action.kind === "escape" ||
+        action.kind === "reversal" ||
+        action.kind === "nearfall" ||
+        action.kind === "pin",
+      )
+    ) {
+      starts[period.id] = bout.position;
+      continue;
+    }
+    starts[period.id] = "neutral";
+  }
+  return starts;
+}
+
+function periodStartFor(
+  periodStarts: Record<string, Position> | undefined,
+  periodId: string,
+  actions: ScoreAction[],
+  fallback: Position = "neutral",
+): Position {
+  if (periodStarts?.[periodId]) return periodStarts[periodId];
+  return inferPeriodStart(actions.filter((action) => action.periodId === periodId)) ?? fallback;
+}
+
 function pushAction(bout: Bout, action: Omit<ScoreAction, "id">): void {
   bout.actions.push({ ...action, id: crypto.randomUUID() });
 }
@@ -444,6 +519,7 @@ export function medicalClockLabel(kind: MedicalKind, ruleset: Ruleset): string {
 export function setPosition(bout: Bout, position: Position): Bout {
   const next = cloneBout(bout);
   next.position = position;
+  rememberOpenPeriodStart(next);
   return next;
 }
 
@@ -519,6 +595,7 @@ export function scoreMove(
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   if (!canScoreMove(next.position, side, kind)) return next;
+  rememberScoringPeriodStart(next);
   const points = kind === "takedown" ? 3 : kind === "reversal" ? 2 : 1;
   const notation = kind === "takedown" ? "T3" : kind === "reversal" ? "R2" : "E1";
   const label = kind === "takedown" ? "Takedown" : kind === "reversal" ? "Reversal" : "Escape";
@@ -535,6 +612,7 @@ export function scoreNearFall(bout: Bout, side: Side, points: 2 | 3 | 4, now: nu
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   if (!canScoreNearFall(next.position, side)) return next;
+  rememberScoringPeriodStart(next);
   award(next, side, side, "nearfall", points, `N${points}`, `Near fall ${points}`);
   next.position = side;
   next.pending = null;
@@ -546,6 +624,7 @@ export function scoreNearFall(bout: Bout, side: Side, points: 2 | 3 | 4, now: nu
 export function scoreStalling(bout: Bout, offender: Side, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
+  rememberScoringPeriodStart(next);
   next.stalling[offender] += 1;
   const count = next.stalling[offender];
   const opponent = otherSide(offender);
@@ -570,6 +649,7 @@ export function scoreStalling(bout: Bout, offender: Side, now: number): Bout {
 export function scoreCaution(bout: Bout, offender: Side, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
+  rememberScoringPeriodStart(next);
   next.cautions[offender] += 1;
   const count = next.cautions[offender];
   if (count <= 2) {
@@ -591,6 +671,7 @@ function chartPoints(offenseNumber: number): number | "dq" {
 export function scorePenalty(bout: Bout, offender: Side, type: PenaltyType, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
+  rememberScoringPeriodStart(next);
   if (type === "flagrant") {
     award(next, offender, null, "dq", 0, "DQ", "Flagrant misconduct");
     return finishBout(next, otherSide(offender), "dq", now);
@@ -661,6 +742,7 @@ export function recordPin(bout: Bout, winner: Side, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   if (!canAwardPin(next.position, winner)) return next;
+  rememberScoringPeriodStart(next);
   award(next, winner, null, "pin", 0, "F", "Fall");
   return finishBout(next, winner, "fall", now);
 }
@@ -688,6 +770,7 @@ function addPeriod(bout: Bout, period: PeriodSpec): void {
   bout.anchorAt = null;
   bout.pending = null;
   bout.pendingSide = null;
+  bout.periodStarts[period.id] = "neutral";
 }
 
 function suddenPeriod(ruleset: Ruleset, round: number): PeriodSpec {
@@ -745,6 +828,7 @@ export function endPeriod(bout: Bout, now: number): Bout {
     const upcoming = currentPeriod(next);
     next.remainingMs = upcoming.durationMs;
     next.position = "neutral";
+    next.periodStarts[upcoming.id] = "neutral";
     next.pending = null;
     return next;
   }
@@ -852,6 +936,7 @@ export function toBookEntry(bout: Bout): BookEntry {
       red: periodNotation(bout, "red", period.id),
     })),
     actions: bout.actions,
+    periodStarts: { ...bout.periodStarts },
   };
 }
 
@@ -867,3 +952,458 @@ export const WEIGHTS: Record<Ruleset, string[]> = {
   nfhs: ["106", "113", "120", "126", "132", "138", "144", "150", "157", "165", "175", "190", "215", "285"],
   ncaa: ["125", "133", "141", "149", "157", "165", "174", "184", "197", "285"],
 };
+
+export type ActionRevision =
+  | { type: "nearfall"; points: 2 | 3 | 4 }
+  | { type: "actor"; actor: Side };
+
+export function actionsForCell(actions: ScoreAction[], side: Side, periodId: string): ScoreAction[] {
+  return actions.filter((action) => action.periodId === periodId && action.actor === side);
+}
+
+export function deleteBoutAction(bout: Bout, actionId: string): Bout | null {
+  if (!bout.actions.some((action) => action.id === actionId)) return bout;
+  return replayBoutActions(
+    bout,
+    bout.actions.filter((action) => action.id !== actionId),
+  );
+}
+
+export function reviseBoutAction(bout: Bout, actionId: string, revision: ActionRevision): Bout | null {
+  const index = bout.actions.findIndex((action) => action.id === actionId);
+  if (index < 0) return bout;
+  const current = bout.actions[index];
+  const revised = applyRevision(current, revision);
+  if (!revised) return null;
+  if (sameActionScore(current, revised)) return bout;
+  const actions = bout.actions.map((action, i) => (i === index ? revised : action));
+  return replayBoutActions(bout, actions);
+}
+
+export function deleteBookAction(entry: BookEntry, actionId: string): BookEntry | null {
+  const bout = boutFromBookEntry(entry);
+  const next = deleteBoutAction(bout, actionId);
+  if (!next) return null;
+  return bookFromCorrectedBout(entry, next);
+}
+
+export function reviseBookAction(entry: BookEntry, actionId: string, revision: ActionRevision): BookEntry | null {
+  const bout = boutFromBookEntry(entry);
+  const next = reviseBoutAction(bout, actionId, revision);
+  if (!next) return null;
+  return bookFromCorrectedBout(entry, next);
+}
+
+export function replayBoutActions(bout: Bout, actions: ScoreAction[]): Bout | null {
+  const next = cloneBout(bout);
+  next.actions = [];
+  next.stalling = { green: 0, red: 0 };
+  next.chart = { green: 0, red: 0 };
+  next.cautions = { green: 0, red: 0 };
+  next.ridingAwarded = false;
+  next.periodStarts = filledPeriodStarts({ ...next, actions: bout.actions });
+
+  let activePeriodId = next.periods[0]?.id ?? "p1";
+  next.position = periodStartFor(next.periodStarts, activePeriodId, actions);
+
+  for (const action of actions) {
+    if (action.periodId !== activePeriodId) {
+      activePeriodId = action.periodId;
+      next.position = periodStartFor(next.periodStarts, activePeriodId, actions);
+    }
+    if (!applyRecordedAction(next, action)) return null;
+  }
+
+  const currentId = currentPeriod(next).id;
+  if (!actions.some((action) => action.periodId === currentId)) {
+    next.position = periodStartFor(next.periodStarts, currentId, actions, next.periodStarts[currentId] ?? "neutral");
+  } else if (activePeriodId !== currentId) {
+    next.position = periodStartFor(next.periodStarts, currentId, actions);
+  }
+
+  if (next.status === "live") recomputeLivePending(next);
+  else if (!recomputeFinishedResult(next)) return null;
+  return next;
+}
+
+function applyRevision(action: ScoreAction, revision: ActionRevision): ScoreAction | null {
+  if (revision.type === "nearfall") {
+    if (action.kind !== "nearfall") return null;
+    return {
+      ...action,
+      points: revision.points,
+      notation: `N${revision.points}`,
+      label: `Near fall ${revision.points}`,
+    };
+  }
+  if (revision.actor === action.actor) return action;
+  if (action.kind === "takedown" || action.kind === "escape" || action.kind === "reversal" || action.kind === "nearfall") {
+    return { ...action, actor: revision.actor, beneficiary: revision.actor };
+  }
+  if (action.kind === "pin" || action.kind === "rideout" || action.kind === "riding") {
+    return {
+      ...action,
+      actor: revision.actor,
+      beneficiary: action.beneficiary ? revision.actor : null,
+    };
+  }
+  if (action.kind === "stalling" || action.kind === "caution" || action.kind === "penalty") {
+    return {
+      ...action,
+      actor: revision.actor,
+      beneficiary: action.beneficiary ? otherSide(revision.actor) : null,
+    };
+  }
+  if (action.kind === "dq" || action.kind === "forfeit" || action.kind === "default") {
+    return { ...action, actor: revision.actor };
+  }
+  return null;
+}
+
+function sameActionScore(a: ScoreAction, b: ScoreAction): boolean {
+  return (
+    a.actor === b.actor &&
+    a.kind === b.kind &&
+    a.points === b.points &&
+    a.beneficiary === b.beneficiary &&
+    a.notation === b.notation
+  );
+}
+
+function penaltyTypeOf(action: ScoreAction): PenaltyType {
+  const detail = action.detail;
+  if (
+    detail === "technical" ||
+    detail === "locked" ||
+    detail === "illegal" ||
+    detail === "roughness" ||
+    detail === "unsportsmanlike" ||
+    detail === "flagrant"
+  ) {
+    return detail;
+  }
+  if (action.notation.startsWith("LH") || action.label === "Locked hands") return "locked";
+  if (action.label === "Illegal hold") return "illegal";
+  if (action.label === "Unnecessary roughness") return "roughness";
+  if (action.label === "Unsportsmanlike conduct") return "unsportsmanlike";
+  if (action.label === "Flagrant misconduct") return "flagrant";
+  return "technical";
+}
+
+function applyRecordedAction(bout: Bout, recorded: ScoreAction): boolean {
+  const actor = recorded.actor;
+  if (recorded.kind === "takedown") {
+    if (bout.position !== "neutral") return false;
+    bout.actions.push({
+      ...recorded,
+      beneficiary: actor,
+      points: 3,
+      notation: "T3",
+      label: "Takedown",
+    });
+    bout.position = actor;
+    return true;
+  }
+  if (recorded.kind === "escape" || recorded.kind === "reversal") {
+    if (!canScoreMove(bout.position, actor, recorded.kind)) return false;
+    const points = recorded.kind === "reversal" ? 2 : 1;
+    bout.actions.push({
+      ...recorded,
+      beneficiary: actor,
+      points,
+      notation: recorded.kind === "reversal" ? "R2" : "E1",
+      label: recorded.kind === "reversal" ? "Reversal" : "Escape",
+    });
+    bout.position = recorded.kind === "escape" ? "neutral" : actor;
+    return true;
+  }
+  if (recorded.kind === "nearfall") {
+    const points = recorded.points;
+    if (points !== 2 && points !== 3 && points !== 4) return false;
+    if (!canScoreNearFall(bout.position, actor)) return false;
+    bout.actions.push({
+      ...recorded,
+      beneficiary: actor,
+      points,
+      notation: `N${points}`,
+      label: `Near fall ${points}`,
+    });
+    bout.position = actor;
+    return true;
+  }
+  if (recorded.kind === "pin") {
+    if (!canAwardPin(bout.position, actor)) return false;
+    bout.actions.push({ ...recorded, beneficiary: null, points: 0, notation: "F", label: "Fall" });
+    return true;
+  }
+  if (recorded.kind === "stalling") {
+    bout.stalling[actor] += 1;
+    const count = bout.stalling[actor];
+    const opponent = otherSide(actor);
+    if (count === 1) {
+      bout.actions.push({ ...recorded, beneficiary: null, points: 0, notation: "Sw", label: "Stalling warning" });
+    } else if (count === 2 || count === 3) {
+      bout.actions.push({ ...recorded, beneficiary: opponent, points: 1, notation: "S1", label: "Stalling" });
+    } else if (count === 4) {
+      bout.actions.push({ ...recorded, beneficiary: opponent, points: 2, notation: "S2", label: "Stalling" });
+    } else {
+      bout.actions.push({
+        ...recorded,
+        beneficiary: null,
+        points: 0,
+        notation: "DQ",
+        label: "Stalling disqualification",
+      });
+    }
+    return true;
+  }
+  if (recorded.kind === "caution") {
+    bout.cautions[actor] += 1;
+    const count = bout.cautions[actor];
+    if (count <= 2) {
+      bout.actions.push({ ...recorded, beneficiary: null, points: 0, notation: "C", label: "Caution" });
+    } else {
+      bout.actions.push({
+        ...recorded,
+        beneficiary: otherSide(actor),
+        points: 1,
+        notation: "C1",
+        label: "Caution penalty",
+      });
+    }
+    return true;
+  }
+  if (recorded.kind === "penalty" || (recorded.kind === "dq" && recorded.label !== "Flagrant misconduct" && recorded.label !== "Stalling disqualification")) {
+    const type = penaltyTypeOf(recorded);
+    if (type === "flagrant" || recorded.kind === "dq") {
+      bout.actions.push({
+        ...recorded,
+        kind: "dq",
+        beneficiary: null,
+        points: 0,
+        notation: "DQ",
+        label: recorded.label || "Flagrant misconduct",
+      });
+      return true;
+    }
+    bout.chart[actor] += 1;
+    const outcome = chartPoints(bout.chart[actor]);
+    if (outcome === "dq") {
+      bout.actions.push({
+        ...recorded,
+        kind: "penalty",
+        beneficiary: null,
+        points: 0,
+        notation: penaltyNotation(type, "dq"),
+        label: PENALTY_LABEL[type],
+        detail: type,
+      });
+      return true;
+    }
+    bout.actions.push({
+      ...recorded,
+      kind: "penalty",
+      beneficiary: otherSide(actor),
+      points: outcome,
+      notation: penaltyNotation(type, outcome),
+      label: PENALTY_LABEL[type],
+      detail: type,
+    });
+    return true;
+  }
+  if (recorded.kind === "dq") {
+    bout.actions.push({ ...recorded, beneficiary: null, points: 0, notation: "DQ" });
+    return true;
+  }
+  if (recorded.kind === "riding") {
+    bout.actions.push({ ...recorded });
+    bout.ridingAwarded = true;
+    return true;
+  }
+  bout.actions.push({ ...recorded });
+  return true;
+}
+
+function recomputeLivePending(bout: Bout): void {
+  bout.pending = null;
+  bout.pendingSide = null;
+  const total = scores(bout);
+  const lead = Math.abs(total.green - total.red);
+  if (lead >= 15) {
+    bout.pending = "tech";
+    bout.pendingSide = total.green > total.red ? "green" : "red";
+    bout.running = false;
+    bout.anchorAt = null;
+    return;
+  }
+  if (bout.stalling.green >= 5) {
+    bout.pending = "dq-stall";
+    bout.pendingSide = "green";
+    bout.running = false;
+    bout.anchorAt = null;
+    return;
+  }
+  if (bout.stalling.red >= 5) {
+    bout.pending = "dq-stall";
+    bout.pendingSide = "red";
+    bout.running = false;
+    bout.anchorAt = null;
+    return;
+  }
+  if (bout.chart.green >= 4) {
+    bout.pending = "dq-chart";
+    bout.pendingSide = "green";
+    bout.running = false;
+    bout.anchorAt = null;
+    return;
+  }
+  if (bout.chart.red >= 4) {
+    bout.pending = "dq-chart";
+    bout.pendingSide = "red";
+    bout.running = false;
+    bout.anchorAt = null;
+    return;
+  }
+  const period = currentPeriod(bout);
+  if (period.kind === "sudden" || period.kind === "ultimate") {
+    const scoredHere = bout.actions.some(
+      (action) =>
+        action.periodId === period.id && action.points > 0 && action.kind !== "riding" && action.kind !== "rideout",
+    );
+    if (scoredHere && total.green !== total.red) {
+      bout.pending = "sudden";
+      bout.pendingSide = total.green > total.red ? "green" : "red";
+      bout.running = false;
+      bout.anchorAt = null;
+      return;
+    }
+  }
+  if (bout.remainingMs === 0) bout.pending = "period";
+}
+
+function recomputeFinishedResult(bout: Bout): boolean {
+  if (!bout.result) return false;
+  const total = scores(bout);
+  const pin = [...bout.actions].reverse().find((action) => action.kind === "pin");
+  if (pin) {
+    bout.result = {
+      ...bout.result,
+      winner: pin.actor,
+      winType: "fall",
+      label: resultLabel("fall"),
+      greenScore: total.green,
+      redScore: total.red,
+    };
+    bout.status = "finished";
+    return true;
+  }
+  const kept = bout.result.winType;
+  if (kept === "forfeit" || kept === "default" || kept === "dq") {
+    bout.result = {
+      ...bout.result,
+      greenScore: total.green,
+      redScore: total.red,
+    };
+    return true;
+  }
+  if (total.green === total.red) return false;
+  const winner: Side = total.green > total.red ? "green" : "red";
+  const winType = classifyMargin(Math.abs(total.green - total.red));
+  bout.result = {
+    ...bout.result,
+    winner,
+    winType,
+    label: resultLabel(winType),
+    greenScore: total.green,
+    redScore: total.red,
+  };
+  return true;
+}
+
+function periodSpecFromBook(ruleset: Ruleset, id: string, short: string): PeriodSpec {
+  const regulation = regulationPeriods(ruleset);
+  const listed = regulation.find((period) => period.id === id);
+  if (listed) return listed;
+  if (id === "utb") return ultimatePeriod();
+  const sudden = /^sv(\d+)$/.exec(id);
+  if (sudden) return suddenPeriod(ruleset, Number(sudden[1]));
+  const tiebreak = /^tb(\d+)-([12])$/.exec(id);
+  if (tiebreak) return tiebreakPeriod(Number(tiebreak[1]), tiebreak[2] === "2" ? 2 : 1);
+  return {
+    id,
+    label: short,
+    short,
+    durationMs: 120_000,
+    kind: "regulation",
+    round: 0,
+  };
+}
+
+function boutFromBookEntry(entry: BookEntry): Bout {
+  const periods =
+    entry.periods.length > 0
+      ? entry.periods.map((period) => periodSpecFromBook(entry.ruleset, period.id, period.short))
+      : regulationPeriods(entry.ruleset);
+  const bout: Bout = {
+    id: entry.id,
+    ruleset: entry.ruleset,
+    weight: entry.weight,
+    green: entry.green,
+    red: entry.red,
+    status: "finished",
+    periods,
+    periodIndex: Math.max(0, periods.length - 1),
+    remainingMs: 0,
+    running: false,
+    anchorAt: null,
+    position: "neutral",
+    ridingGreenMs: 0,
+    ridingRedMs: 0,
+    ridingPhase: "regulation",
+    ridingAwarded: entry.actions.some((action) => action.kind === "riding"),
+    stalling: { green: 0, red: 0 },
+    chart: { green: 0, red: 0 },
+    cautions: { green: 0, red: 0 },
+    actions: entry.actions,
+    result: {
+      winner: entry.winner,
+      winType: entry.winType,
+      label: entry.resultLabel,
+      greenScore: entry.greenScore,
+      redScore: entry.redScore,
+      endedAt: entry.finishedAt,
+      clockMs: 0,
+      periodId: periods[periods.length - 1]?.id ?? "p1",
+    },
+    pending: null,
+    pendingSide: null,
+    injuryRemainingMs: { green: INJURY_LIMIT_MS, red: INJURY_LIMIT_MS },
+    bloodRemainingMs: { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS },
+    medicalActive: null,
+    startedAt: entry.finishedAt,
+    periodStarts: entry.periodStarts ?? {},
+  };
+  bout.periodStarts = filledPeriodStarts(bout);
+  const replayed = replayBoutActions(bout, bout.actions);
+  return replayed ?? bout;
+}
+
+function bookFromCorrectedBout(original: BookEntry, bout: Bout): BookEntry | null {
+  if (!bout.result) return null;
+  return {
+    ...original,
+    greenScore: bout.result.greenScore,
+    redScore: bout.result.redScore,
+    winner: bout.result.winner,
+    winType: bout.result.winType,
+    resultLabel: bout.result.label,
+    periods: bout.periods.map((period) => ({
+      id: period.id,
+      short: period.short,
+      green: periodNotation(bout, "green", period.id),
+      red: periodNotation(bout, "red", period.id),
+    })),
+    actions: bout.actions,
+    periodStarts: { ...bout.periodStarts },
+  };
+}

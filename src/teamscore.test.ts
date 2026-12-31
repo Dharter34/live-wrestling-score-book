@@ -6,6 +6,7 @@ import {
   parseDeductionPoints,
   reconcileTeamScore,
   removeBoutTeamPoints,
+  replaceBoutTeamPoints,
   removeTeamScoreEntry,
   teamPointsForWin,
   teamTotals,
@@ -131,6 +132,24 @@ describe("dual-meet team points", () => {
     assert.deepEqual(teamTotals(again), [3, 5]);
     const afterDelete = reconcileTeamScore(again, [book[1]!], TEAMS);
     assert.deepEqual(teamTotals(afterDelete), [0, 5]);
+  });
+
+  it("re-awards team points when a finished bout result is corrected", () => {
+    const original = bookEntry({ id: "fix", winType: "decision", greenScore: 5, redScore: 2 });
+    let entries = awardTeamPointsForBout([], original, TEAMS);
+    assert.deepEqual(teamTotals(entries), [3, 0]);
+    const corrected = bookEntry({
+      id: "fix",
+      winType: "major",
+      greenScore: 10,
+      redScore: 2,
+      resultLabel: "Major Decision",
+    });
+    entries = replaceBoutTeamPoints(entries, corrected, TEAMS);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.points, 4);
+    assert.equal(entries[0]?.resultLabel, "Major Decision");
+    assert.deepEqual(teamTotals(entries), [4, 0]);
   });
 
   it("can remove a mistaken deduction", () => {
