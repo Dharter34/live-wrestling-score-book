@@ -40,6 +40,7 @@ export type ActionKind =
 
 export type PenaltyType =
   | "technical"
+  | "locked"
   | "illegal"
   | "roughness"
   | "unsportsmanlike"
@@ -140,11 +141,18 @@ export interface BookEntry {
 
 const PENALTY_LABEL: Record<PenaltyType, string> = {
   technical: "Technical violation",
+  locked: "Locked hands",
   illegal: "Illegal hold",
   roughness: "Unnecessary roughness",
   unsportsmanlike: "Unsportsmanlike conduct",
   flagrant: "Flagrant misconduct",
 };
+
+function penaltyNotation(type: PenaltyType, outcome: number | "dq"): string {
+  if (outcome === "dq") return "DQ";
+  if (type === "locked") return `LH${outcome}`;
+  return `P${outcome}`;
+}
 
 export function otherSide(side: Side): Side {
   return side === "green" ? "red" : "green";
@@ -590,7 +598,7 @@ export function scorePenalty(bout: Bout, offender: Side, type: PenaltyType, now:
   next.chart[offender] += 1;
   const outcome = chartPoints(next.chart[offender]);
   if (outcome === "dq") {
-    award(next, offender, null, "penalty", 0, "DQ", PENALTY_LABEL[type], type);
+    award(next, offender, null, "penalty", 0, penaltyNotation(type, "dq"), PENALTY_LABEL[type], type);
     next.pending = "dq-chart";
     next.pendingSide = offender;
     next.running = false;
@@ -598,7 +606,7 @@ export function scorePenalty(bout: Bout, offender: Side, type: PenaltyType, now:
     return next;
   }
   const opponent = otherSide(offender);
-  award(next, offender, opponent, "penalty", outcome, `P${outcome}`, PENALTY_LABEL[type], type);
+  award(next, offender, opponent, "penalty", outcome, penaltyNotation(type, outcome), PENALTY_LABEL[type], type);
   afterPoints(next, opponent);
   return next;
 }

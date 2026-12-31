@@ -322,6 +322,28 @@ describe("folkstyle scoring", () => {
     assert.deepEqual(scores(match), { green: 0, red: 4 });
   });
 
+  it("awards 1 point to the opponent on a first locked-hands call", () => {
+    let match = bout();
+    match = scorePenalty(match, "green", "locked", 2_000);
+    assert.deepEqual(scores(match), { green: 0, red: 1 });
+    assert.equal(match.chart.green, 1);
+    assert.equal(match.actions.at(-1)?.kind, "penalty");
+    assert.equal(match.actions.at(-1)?.label, "Locked hands");
+    assert.equal(match.actions.at(-1)?.detail, "locked");
+    assert.equal(match.actions.at(-1)?.notation, "LH1");
+    assert.equal(match.actions.at(-1)?.beneficiary, "red");
+    match = scorePenalty(match, "green", "locked", 2_100);
+    assert.deepEqual(scores(match), { green: 0, red: 2 });
+    assert.equal(match.actions.at(-1)?.notation, "LH1");
+    match = scorePenalty(match, "green", "technical", 2_200);
+    assert.deepEqual(scores(match), { green: 0, red: 4 });
+    assert.equal(match.actions.at(-1)?.notation, "P2");
+    match = scorePenalty(match, "green", "locked", 2_300);
+    assert.equal(match.pending, "dq-chart");
+    assert.equal(match.actions.at(-1)?.notation, "DQ");
+    assert.equal(match.actions.at(-1)?.label, "Locked hands");
+  });
+
   it("detects material progress for back-to-setup warnings", () => {
     let match = bout();
     assert.equal(boutHasMaterialProgress(match), false);

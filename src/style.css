@@ -136,6 +136,36 @@ button {
 }
 .score.red { text-align: right; }
 
+.score-wrap {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  align-content: start;
+}
+.score-wrap.red { justify-items: end; }
+.tap-pending {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.tap-pending.green {
+  background: #0d1f14;
+  color: var(--green);
+  border: 2px solid #166534;
+}
+.tap-pending.red {
+  background: #220d0d;
+  color: var(--red);
+  border: 2px solid #991b1b;
+}
+
 .clockbox {
   text-align: center;
   background: #050607;
