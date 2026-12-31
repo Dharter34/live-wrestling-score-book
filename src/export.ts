@@ -1,4 +1,4 @@
-import { rulesetLabel, type BookEntry } from "./rules.ts";
+import { bookResultLabel, rulesetLabel, type BookEntry } from "./rules.ts";
 import { teamTotals, type TeamScoreEntry } from "./teamscore.ts";
 
 export interface TeamScoreExport {
@@ -64,7 +64,7 @@ export function bookToCsv(entries: BookEntry[], teamScore?: TeamScoreExport): st
         entry.greenScore,
         entry.redScore,
         winnerName(entry),
-        entry.resultLabel,
+        bookResultLabel(entry),
         formatEntryPeriodNotation(entry),
       ]
         .map(csvCell)
@@ -107,7 +107,7 @@ export function bookToPlainText(entries: BookEntry[], teamScore?: TeamScoreExpor
       `${index + 1}. ${entry.weight} · ${entry.green.name} (${entry.green.team || "—"}) vs ${entry.red.name} (${entry.red.team || "—"})`,
     );
     lines.push(
-      `   ${formatDateTime(entry.finishedAt)} · ${rulesetLabel(entry.ruleset)} · ${entry.greenScore}-${entry.redScore} · ${winner} wins · ${entry.resultLabel}`,
+      `   ${formatDateTime(entry.finishedAt)} · ${rulesetLabel(entry.ruleset)} · ${entry.greenScore}-${entry.redScore} · ${winner} wins · ${bookResultLabel(entry)}`,
     );
     const notation = formatEntryPeriodNotation(entry);
     if (notation) lines.push(`   Notation: ${notation}`);
