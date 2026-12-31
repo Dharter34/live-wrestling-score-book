@@ -527,7 +527,6 @@ export function scoreNearFall(bout: Bout, side: Side, points: 2 | 3 | 4, now: nu
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   if (!canScoreNearFall(next.position, side)) return next;
-  if (points === 4 && next.ruleset !== "ncaa") return next;
   award(next, side, side, "nearfall", points, `N${points}`, `Near fall ${points}`);
   next.position = side;
   next.pending = null;
@@ -852,8 +851,8 @@ export function rulesetLabel(ruleset: Ruleset): string {
   return ruleset === "ncaa" ? "College" : "High School";
 }
 
-export function nearFallChoices(ruleset: Ruleset): Array<2 | 3 | 4> {
-  return ruleset === "ncaa" ? [2, 3, 4] : [2, 3];
+export function nearFallChoices(_ruleset: Ruleset): Array<2 | 3 | 4> {
+  return [2, 3, 4];
 }
 
 export const WEIGHTS: Record<Ruleset, string[]> = {

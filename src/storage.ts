@@ -5,11 +5,13 @@ import {
   normalizeRosterStorage,
   type RosterState,
 } from "./roster.ts";
+import { normalizeTeamScore, type TeamScoreEntry } from "./teamscore.ts";
 
 const CURRENT_KEY = "lwsb.current";
 const BOOK_KEY = "lwsb.book";
 const RULESET_KEY = "lwsb.ruleset";
 const ROSTER_KEY = "lwsb.roster";
+const TEAM_SCORE_KEY = "lwsb.teamScore";
 
 export function loadCurrent(): Bout | null {
   const bout = readJson<Bout>(CURRENT_KEY);
@@ -30,6 +32,14 @@ export function loadBook(): BookEntry[] {
 
 export function saveBook(entries: BookEntry[]): void {
   localStorage.setItem(BOOK_KEY, JSON.stringify(entries));
+}
+
+export function loadTeamScore(): TeamScoreEntry[] {
+  return normalizeTeamScore(readJson<unknown>(TEAM_SCORE_KEY));
+}
+
+export function saveTeamScore(entries: TeamScoreEntry[]): void {
+  localStorage.setItem(TEAM_SCORE_KEY, JSON.stringify(entries));
 }
 
 export function loadRuleset(): Ruleset {

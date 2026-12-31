@@ -18,6 +18,7 @@ import {
   recordPin,
   scoreCaution,
   scoreMove,
+  nearFallChoices,
   scoreNearFall,
   scorePenalty,
   scoreStalling,
@@ -265,10 +266,18 @@ describe("folkstyle scoring", () => {
     assert.equal(match.result?.greenScore, 9);
   });
 
-  it("rejects a four-point near fall in high school", () => {
+  it("offers near fall 2, 3, and 4 in high school and college", () => {
+    assert.deepEqual(nearFallChoices("nfhs"), [2, 3, 4]);
+    assert.deepEqual(nearFallChoices("ncaa"), [2, 3, 4]);
+  });
+
+  it("scores a high school four-point near fall", () => {
     let match = bout();
-    match = scoreNearFall(match, "green", 4, 2_000);
-    assert.deepEqual(scores(match), { green: 0, red: 0 });
+    match = scoreMove(match, "green", "takedown", 2_000);
+    match = scoreNearFall(match, "green", 4, 2_100);
+    assert.deepEqual(scores(match), { green: 7, red: 0 });
+    assert.equal(match.actions.at(-1)?.notation, "N4");
+    assert.equal(match.position, "green");
   });
 
   it("pauses the period clock while injury time runs", () => {
