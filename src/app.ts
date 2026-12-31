@@ -77,11 +77,24 @@ import {
   loadCurrent,
   loadRoster,
   loadRuleset,
+  loadTeamScore,
   saveBook,
   saveCurrent,
   saveRoster,
   saveRuleset,
+  saveTeamScore,
 } from "./storage.ts";
+import {
+  addTeamDeduction,
+  awardTeamPointsForBout,
+  parseDeductionPoints,
+  reconcileTeamScore,
+  removeBoutTeamPoints,
+  removeTeamScoreEntry,
+  teamTotals,
+  type TeamIndex,
+  type TeamScoreEntry,
+} from "./teamscore.ts";
 
 type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting";
 
@@ -119,11 +132,12 @@ export function mount(root: HTMLElement): void {
   let view: View = "home";
   let bout = loadCurrent();
   let book = loadBook();
+  let roster = loadRoster();
+  let teamScore = reconcileTeamScore(loadTeamScore(), book, roster.teamNames);
   let detailId: string | null = null;
   let sheet: Sheet = null;
   let undo: Bout[] = [];
   let draft: SetupDraft = emptyDraft(loadRuleset());
-  let roster = loadRoster();
   let rosterEditId: string | null = null;
   let rosterForm = { name: "", weight: "", teamIndex: 0 as 0 | 1 };
   let rosterTeamPage: 0 | 1 = 0;
@@ -178,6 +192,12 @@ export function mount(root: HTMLElement): void {
   const persist = () => {
     saveCurrent(bout && bout.status === "live" ? bout : null);
     saveBook(book);
+    saveTeamScore(teamScore);
+  };
+
+  const syncTeamScore = () => {
+    roster = loadRoster();
+    teamScore = reconcileTeamScore(teamScore, book, roster.teamNames);
   };
 
   const commit = (next: Bout, remember = true) => {
@@ -186,6 +206,8 @@ export function mount(root: HTMLElement): void {
     if (bout.status === "finished" && bout.result) {
       const entry = toBookEntry(bout);
       book = [entry, ...book.filter((item) => item.id !== entry.id)];
+      roster = loadRoster();
+      teamScore = awardTeamPointsForBout(teamScore, entry, roster.teamNames);
       detailId = entry.id;
       view = "detail";
       undo = [];
@@ -263,6 +285,7 @@ export function mount(root: HTMLElement): void {
       sheet = null;
       render();
     });
+    wrap.append(renderTeamScoreCard());
     wrap.append(start);
     wrap.append(button("Wrestler roster", "block", () => {
       roster = loadRoster();
@@ -312,7 +335,7 @@ export function mount(root: HTMLElement): void {
           window.alert("No finished bouts to export. Finish a bout first.");
           return;
         }
-        downloadTextFile(exportFilename("csv"), bookToCsv(book), "text/csv;charset=utf-8");
+        downloadTextFile(exportFilename("csv"), bookToCsv(book, teamScoreExport()), "text/csv;charset=utf-8");
       }),
       button("Print summary", "block flex", () => {
         book = loadBook();
@@ -320,7 +343,7 @@ export function mount(root: HTMLElement): void {
           window.alert("No finished bouts to export. Finish a bout first.");
           return;
         }
-        openPrintableSummary(bookToPlainText(book));
+        openPrintableSummary(bookToPlainText(book, teamScoreExport()));
       }),
     );
     wrap.append(exportRow);
@@ -843,6 +866,7 @@ export function mount(root: HTMLElement): void {
         <span></span>
         <div class="side-name red"><strong class="red-text">${esc(live.red.name)}</strong><span>${esc(live.red.team || "Red")}</span></div>
       </div>
+      ${teamScoreStripHtml()}
       <div class="scores">
         <div class="score green-text">${total.green}</div>
         <div class="clockbox">
@@ -950,6 +974,12 @@ export function mount(root: HTMLElement): void {
       persist();
       render();
     });
+    wrap.querySelector("[data-team-score-strip]")?.addEventListener("click", () => {
+      view = "home";
+      sheet = null;
+      persist();
+      render();
+    });
     wrap.querySelector("[data-setup-back]")?.addEventListener("click", () => returnLiveToSetup());
     wrap.querySelector("[data-undo]")?.addEventListener("click", () => {
       const previous = undo.pop();
@@ -1042,7 +1072,7 @@ export function mount(root: HTMLElement): void {
     add("Takedown", "3", () => bout && commit(scoreMove(bout, side, "takedown", now())), canScoreMove(live.position, side, "takedown"));
     add("Escape", "1", () => bout && commit(scoreMove(bout, side, "escape", now())), canScoreMove(live.position, side, "escape"));
     add("Reversal", "2", () => bout && commit(scoreMove(bout, side, "reversal", now())), canScoreMove(live.position, side, "reversal"));
-    add("Near fall", live.ruleset === "ncaa" ? "2 · 3 · 4" : "2 · 3", () => {
+    add("Near fall", "2 · 3 · 4", () => {
       sheet = { kind: "near", side };
       render();
     }, canScoreNearFall(live.position, side));
@@ -1130,6 +1160,14 @@ export function mount(root: HTMLElement): void {
         <p>${esc(entry.green.name)} (${esc(entry.green.team || "Green")}) vs ${esc(entry.red.name)} (${esc(entry.red.team || "Red")})</p>
       </section>
     `;
+    const award = teamScore.find((item) => item.kind === "bout" && item.boutId === entry.id);
+    if (award) {
+      const awarded = document.createElement("p");
+      awarded.className = "team-award-note";
+      awarded.textContent = `Team points: ${roster.teamNames[award.teamIndex]} +${award.points} · ${award.resultLabel ?? entry.resultLabel}`;
+      wrap.append(awarded);
+    }
+    wrap.append(renderTeamScoreStrip());
     const table = document.createElement("table");
     table.innerHTML = `
       <thead><tr><th>Wrestler</th>${entry.periods.map((period) => `<th>${esc(period.short)}</th>`).join("")}<th>Pts</th></tr></thead>
@@ -1142,6 +1180,7 @@ export function mount(root: HTMLElement): void {
     wrap.append(button("Delete from book", "danger block", () => {
       if (!window.confirm("Delete this bout from the session scorebook?")) return;
       book = book.filter((item) => item.id !== entry.id);
+      teamScore = removeBoutTeamPoints(teamScore, entry.id);
       persist();
       view = "home";
       render();
@@ -1287,6 +1326,143 @@ export function mount(root: HTMLElement): void {
     return back;
   };
 
+  const teamScoreExport = () => {
+    roster = loadRoster();
+    syncTeamScore();
+    return { teamNames: roster.teamNames, entries: teamScore };
+  };
+
+  const teamScoreStripHtml = () => {
+    roster = loadRoster();
+    const totals = teamTotals(teamScore);
+    return `
+      <button type="button" class="team-score-strip" data-team-score-strip>
+        <span><b>${esc(roster.teamNames[0])}</b> ${totals[0]}</span>
+        <span class="muted">Team score</span>
+        <span><b>${esc(roster.teamNames[1])}</b> ${totals[1]}</span>
+      </button>
+    `;
+  };
+
+  const renderTeamScoreStrip = () => {
+    const strip = document.createElement("div");
+    strip.innerHTML = teamScoreStripHtml();
+    return strip.firstElementChild as HTMLElement;
+  };
+
+  const renderTeamScoreCard = () => {
+    roster = loadRoster();
+    syncTeamScore();
+    persist();
+    const totals = teamTotals(teamScore);
+    const card = document.createElement("section");
+    card.className = "card team-score-card";
+    card.dataset.teamScore = "true";
+    card.innerHTML = `
+      <p class="kicker">Team score</p>
+      <div class="team-score-board">
+        <div>
+          <span class="muted">${esc(roster.teamNames[0])}</span>
+          <strong data-team-total="0">${totals[0]}</strong>
+        </div>
+        <div class="team-score-board-right">
+          <span class="muted">${esc(roster.teamNames[1])}</span>
+          <strong data-team-total="1">${totals[1]}</strong>
+        </div>
+      </div>
+    `;
+
+    const list = document.createElement("div");
+    list.className = "team-score-list";
+    if (teamScore.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No team points yet. Finish a bout to award dual-meet points.";
+      list.append(empty);
+    } else {
+      for (const item of [...teamScore].reverse()) {
+        list.append(teamScoreRow(item));
+      }
+    }
+    card.append(list);
+
+    const form = document.createElement("form");
+    form.className = "stack team-deduct-form";
+    form.innerHTML = `
+      <p class="kicker">Deduct team points</p>
+      <label class="field">
+        <span>Team</span>
+        <select name="deductTeam">
+          <option value="0">${esc(roster.teamNames[0])}</option>
+          <option value="1">${esc(roster.teamNames[1])}</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Points to deduct</span>
+        <input name="deductPoints" type="number" min="1" step="1" inputmode="numeric" placeholder="1" />
+      </label>
+      <label class="field">
+        <span>Violation note</span>
+        <input name="deductNote" type="text" placeholder="Optional" autocomplete="off" />
+      </label>
+    `;
+    const submit = document.createElement("button");
+    submit.className = "btn danger block";
+    submit.type = "submit";
+    submit.textContent = "Deduct team points";
+    form.append(submit);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const teamIndex: TeamIndex = String(data.get("deductTeam")) === "1" ? 1 : 0;
+      const points = parseDeductionPoints(String(data.get("deductPoints") ?? ""));
+      if (points == null) {
+        window.alert("Enter a whole number of team points to deduct. Zero and negative amounts are not allowed.");
+        return;
+      }
+      const next = addTeamDeduction(teamScore, {
+        teamIndex,
+        points,
+        note: String(data.get("deductNote") ?? ""),
+      });
+      if (!next) {
+        window.alert("Enter a whole number of team points to deduct. Zero and negative amounts are not allowed.");
+        return;
+      }
+      teamScore = next;
+      persist();
+      render();
+    });
+    card.append(form);
+    return card;
+  };
+
+  const teamScoreRow = (item: TeamScoreEntry) => {
+    const row = document.createElement("div");
+    row.className = `team-score-row ${item.kind}`;
+    const team = roster.teamNames[item.teamIndex];
+    const signed = item.points > 0 ? `+${item.points}` : String(item.points);
+    const detail =
+      item.kind === "deduction"
+        ? `Violation${item.note ? ` · ${item.note}` : ""}`
+        : `${item.boutLabel ?? "Bout"} · ${item.resultLabel ?? "Result"}`;
+    row.innerHTML = `
+      <span>
+        <b>${esc(team)} ${esc(signed)}</b>
+        <span class="muted">${esc(detail)}</span>
+      </span>
+    `;
+    if (item.kind === "deduction") {
+      row.append(button("Remove", "ghost", () => {
+        teamScore = removeTeamScoreEntry(teamScore, item.id);
+        persist();
+        render();
+      }));
+    }
+    return row;
+  };
+
+  persist();
   render();
   raf = window.requestAnimationFrame(tick);
   window.addEventListener("beforeunload", () => {

@@ -1,4 +1,10 @@
 import { rulesetLabel, type BookEntry } from "./rules.ts";
+import { teamTotals, type TeamScoreEntry } from "./teamscore.ts";
+
+export interface TeamScoreExport {
+  teamNames: [string, string];
+  entries: TeamScoreEntry[];
+}
 
 const CSV_HEADERS = [
   "Date/Time",
@@ -43,7 +49,7 @@ function csvCell(value: string | number): string {
   return text;
 }
 
-export function bookToCsv(entries: BookEntry[]): string {
+export function bookToCsv(entries: BookEntry[], teamScore?: TeamScoreExport): string {
   const lines = [CSV_HEADERS.join(",")];
   for (const entry of entries) {
     lines.push(
@@ -65,10 +71,30 @@ export function bookToCsv(entries: BookEntry[]): string {
         .join(","),
     );
   }
+  if (teamScore) {
+    lines.push("");
+    lines.push(["Team Score", "Team", "Entry", "Result", "Points"].map(csvCell).join(","));
+    const totals = teamTotals(teamScore.entries);
+    lines.push(["Team totals", teamScore.teamNames[0], "", "", totals[0]].map(csvCell).join(","));
+    lines.push(["Team totals", teamScore.teamNames[1], "", "", totals[1]].map(csvCell).join(","));
+    for (const item of teamScore.entries) {
+      lines.push(
+        [
+          item.kind === "deduction" ? "Deduction" : "Bout",
+          teamScore.teamNames[item.teamIndex],
+          item.boutLabel ?? item.note ?? item.label,
+          item.resultLabel ?? (item.kind === "deduction" ? "Violation" : ""),
+          item.points,
+        ]
+          .map(csvCell)
+          .join(","),
+      );
+    }
+  }
   return `${lines.join("\n")}\n`;
 }
 
-export function bookToPlainText(entries: BookEntry[]): string {
+export function bookToPlainText(entries: BookEntry[], teamScore?: TeamScoreExport): string {
   const lines: string[] = [
     "Folkstyle Session Scorebook",
     `Exported ${formatDateTime(new Date().toISOString())}`,
@@ -87,6 +113,28 @@ export function bookToPlainText(entries: BookEntry[]): string {
     if (notation) lines.push(`   Notation: ${notation}`);
     lines.push("");
   });
+  if (teamScore) {
+    const totals = teamTotals(teamScore.entries);
+    lines.push("Team score");
+    lines.push(`  ${teamScore.teamNames[0]}: ${totals[0]}`);
+    lines.push(`  ${teamScore.teamNames[1]}: ${totals[1]}`);
+    lines.push("");
+    if (teamScore.entries.length === 0) {
+      lines.push("  No team-score entries yet.");
+      lines.push("");
+    } else {
+      for (const item of teamScore.entries) {
+        const team = teamScore.teamNames[item.teamIndex];
+        const signed = item.points > 0 ? `+${item.points}` : String(item.points);
+        if (item.kind === "deduction") {
+          lines.push(`  ${team} · Violation${item.note ? ` · ${item.note}` : ""} · ${signed}`);
+        } else {
+          lines.push(`  ${team} · ${item.boutLabel ?? "Bout"} · ${item.resultLabel ?? item.label} · ${signed}`);
+        }
+      }
+      lines.push("");
+    }
+  }
   return lines.join("\n");
 }
 

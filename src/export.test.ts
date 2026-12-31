@@ -43,4 +43,60 @@ describe("export", () => {
     assert.match(text, /Alex Green/);
     assert.match(text, /12-4/);
   });
+
+  it("keeps bout CSV columns and appends team score", () => {
+    const csv = bookToCsv(sample, {
+      teamNames: ["North", "South"],
+      entries: [
+        {
+          id: "bout-1",
+          kind: "bout",
+          teamIndex: 0,
+          points: 4,
+          label: "157 · Alex Green vs Riley Red · Major Decision · +4",
+          boutId: "1",
+          boutLabel: "157 · Alex Green vs Riley Red",
+          resultLabel: "Major Decision",
+          recordedAt: "2026-01-15T18:30:00.000Z",
+        },
+        {
+          id: "deduct-1",
+          kind: "deduction",
+          teamIndex: 1,
+          points: -1,
+          label: "Violation · stalling · −1",
+          note: "stalling",
+          recordedAt: "2026-01-15T18:40:00.000Z",
+        },
+      ],
+    });
+    assert.match(csv, /^Date\/Time,Ruleset,Weight,Green Name,Green Team,Red Name,Red Team,Green Score,Red Score,Winner,Result,Period Notation/);
+    assert.match(csv, /Team Score,Team,Entry,Result,Points/);
+    assert.match(csv, /Team totals,North,,,4/);
+    assert.match(csv, /Team totals,South,,,-1/);
+    assert.match(csv, /Major Decision,4/);
+    assert.match(csv, /Violation,-1/);
+  });
+
+  it("includes team score in the printable summary", () => {
+    const text = bookToPlainText(sample, {
+      teamNames: ["North", "South"],
+      entries: [
+        {
+          id: "bout-1",
+          kind: "bout",
+          teamIndex: 0,
+          points: 4,
+          label: "Major",
+          boutId: "1",
+          boutLabel: "157 · Alex Green vs Riley Red",
+          resultLabel: "Major Decision",
+          recordedAt: "2026-01-15T18:30:00.000Z",
+        },
+      ],
+    });
+    assert.match(text, /Team score/);
+    assert.match(text, /North: 4/);
+    assert.match(text, /Major Decision/);
+  });
 });
