@@ -8,6 +8,7 @@ import {
 import { normalizeTeamScore, type TeamScoreEntry } from "./teamscore.ts";
 import { normalizeSavedMatches, type SavedMatch } from "./dual.ts";
 import { normalizePasswordRecord, type DeletePasswordRecord } from "./deletepass.ts";
+import { defaultWeightList, normalizeWeightList, resolveWeightList } from "./weights.ts";
 
 const CURRENT_KEY = "lwsb.current";
 const BOOK_KEY = "lwsb.book";
@@ -17,6 +18,12 @@ const TEAM_SCORE_KEY = "lwsb.teamScore";
 const MATCHES_KEY = "lwsb.matches";
 const NEXT_DUAL_KEY = "lwsb.nextDual";
 const DELETE_PASSWORD_KEY = "lwsb.deletePassword";
+const WEIGHTS_NFHS_KEY = "lwsb.weights.nfhs";
+const WEIGHTS_NCAA_KEY = "lwsb.weights.ncaa";
+
+function weightsKey(ruleset: Ruleset): string {
+  return ruleset === "ncaa" ? WEIGHTS_NCAA_KEY : WEIGHTS_NFHS_KEY;
+}
 
 export function loadCurrent(): Bout | null {
   const bout = readJson<Bout>(CURRENT_KEY);
@@ -54,6 +61,21 @@ export function loadRuleset(): Ruleset {
 
 export function saveRuleset(ruleset: Ruleset): void {
   localStorage.setItem(RULESET_KEY, ruleset);
+}
+
+export function loadWeights(ruleset: Ruleset): string[] {
+  return resolveWeightList(ruleset, readJson<unknown>(weightsKey(ruleset)));
+}
+
+export function saveWeights(ruleset: Ruleset, weights: string[]): string[] {
+  const next = normalizeWeightList(weights, defaultWeightList(ruleset));
+  localStorage.setItem(weightsKey(ruleset), JSON.stringify(next));
+  return next;
+}
+
+export function restoreDefaultWeights(ruleset: Ruleset): string[] {
+  localStorage.removeItem(weightsKey(ruleset));
+  return defaultWeightList(ruleset);
 }
 
 /** Returns saved roster, or seeds localStorage with the sample roster on first visit. */

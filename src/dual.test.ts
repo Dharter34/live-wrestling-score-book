@@ -64,6 +64,12 @@ describe("finish dual", () => {
     const completeCollege = bookForWeights("ncaa", WEIGHTS.ncaa);
     assert.equal(finishMatchReady(completeCollege, "ncaa"), true);
     assert.equal(finishMatchReady(completeCollege, "nfhs"), false);
+
+    const edited = ["100", "110"];
+    const editedBook = bookForWeights("nfhs", ["100"]);
+    assert.equal(finishMatchReady(editedBook, "nfhs", edited), false);
+    assert.deepEqual(missingWeights(editedBook, "nfhs", edited), ["110"]);
+    assert.equal(finishMatchReady(bookForWeights("nfhs", edited), "nfhs", edited), true);
   });
 
   it("saving a match keeps its team score and bouts", () => {

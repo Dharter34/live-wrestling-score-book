@@ -31,14 +31,14 @@ export function wrestledWeights(book: BookEntry[]): Set<string> {
   return weights;
 }
 
-export function missingWeights(book: BookEntry[], ruleset: Ruleset): string[] {
+export function missingWeights(book: BookEntry[], ruleset: Ruleset, weights: string[] = WEIGHTS[ruleset]): string[] {
   const wrestled = wrestledWeights(book);
-  return WEIGHTS[ruleset].filter((weight) => !wrestled.has(weight));
+  return weights.filter((weight) => !wrestled.has(weight));
 }
 
 /** True when every listed ruleset weight has at least one finished bout. */
-export function finishMatchReady(book: BookEntry[], ruleset: Ruleset): boolean {
-  return missingWeights(book, ruleset).length === 0;
+export function finishMatchReady(book: BookEntry[], ruleset: Ruleset, weights?: string[]): boolean {
+  return missingWeights(book, ruleset, weights ?? WEIGHTS[ruleset]).length === 0;
 }
 
 export function sessionRuleset(book: BookEntry[], fallback: Ruleset): Ruleset {

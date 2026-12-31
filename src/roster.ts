@@ -16,16 +16,16 @@ export const DEFAULT_TEAM_NAMES: [string, string] = ["Sample Valley HS", "Exampl
 
 /** Fictional sample roster for demos — not a real team or school. */
 export const SAMPLE_ROSTER: RosterWrestler[] = [
-  { id: "sample-1", name: "Alex Rivera", team: DEFAULT_TEAM_NAMES[0], weight: "126" },
-  { id: "sample-2", name: "Jordan Kim", team: DEFAULT_TEAM_NAMES[0], weight: "132" },
-  { id: "sample-3", name: "Morgan Blake", team: DEFAULT_TEAM_NAMES[1], weight: "138" },
-  { id: "sample-4", name: "Casey Nguyen", team: DEFAULT_TEAM_NAMES[1], weight: "144" },
-  { id: "sample-5", name: "Riley Hayes", team: DEFAULT_TEAM_NAMES[0], weight: "150" },
-  { id: "sample-6", name: "Taylor Brooks", team: DEFAULT_TEAM_NAMES[0], weight: "157" },
+  { id: "sample-1", name: "Alex Rivera", team: DEFAULT_TEAM_NAMES[0], weight: "127" },
+  { id: "sample-2", name: "Jordan Kim", team: DEFAULT_TEAM_NAMES[0], weight: "133" },
+  { id: "sample-3", name: "Morgan Blake", team: DEFAULT_TEAM_NAMES[1], weight: "139" },
+  { id: "sample-4", name: "Casey Nguyen", team: DEFAULT_TEAM_NAMES[1], weight: "145" },
+  { id: "sample-5", name: "Riley Hayes", team: DEFAULT_TEAM_NAMES[0], weight: "152" },
+  { id: "sample-6", name: "Taylor Brooks", team: DEFAULT_TEAM_NAMES[0], weight: "160" },
   { id: "sample-7", name: "Jamie Carter", team: DEFAULT_TEAM_NAMES[1], weight: "141" },
   { id: "sample-8", name: "Sam Parker", team: DEFAULT_TEAM_NAMES[1], weight: "149" },
-  { id: "sample-9", name: "Chris Lane", team: DEFAULT_TEAM_NAMES[0], weight: "157" },
-  { id: "sample-10", name: "Drew Miller", team: DEFAULT_TEAM_NAMES[1], weight: "165" },
+  { id: "sample-9", name: "Chris Lane", team: DEFAULT_TEAM_NAMES[0], weight: "160" },
+  { id: "sample-10", name: "Drew Miller", team: DEFAULT_TEAM_NAMES[1], weight: "172" },
 ];
 
 export function createSampleRosterState(): RosterState {
