@@ -1,5 +1,5 @@
 import type { BookEntry, Bout, Ruleset } from "./rules.ts";
-import { normalizeBout } from "./rules.ts";
+import { normalizeBookEntry, normalizeBout } from "./rules.ts";
 import {
   createSampleRosterState,
   normalizeRosterStorage,
@@ -39,7 +39,8 @@ export function saveCurrent(bout: Bout | null): void {
 }
 
 export function loadBook(): BookEntry[] {
-  return readJson<BookEntry[]>(BOOK_KEY) ?? [];
+  const entries = readJson<BookEntry[]>(BOOK_KEY) ?? [];
+  return entries.map((entry) => normalizeBookEntry(entry));
 }
 
 export function saveBook(entries: BookEntry[]): void {
@@ -98,7 +99,10 @@ export function saveRoster(roster: RosterState): void {
 }
 
 export function loadSavedMatches(): SavedMatch[] {
-  return normalizeSavedMatches(readJson<unknown>(MATCHES_KEY));
+  return normalizeSavedMatches(readJson<unknown>(MATCHES_KEY)).map((match) => ({
+    ...match,
+    book: match.book.map((entry) => normalizeBookEntry(entry)),
+  }));
 }
 
 export function saveSavedMatches(matches: SavedMatch[]): void {

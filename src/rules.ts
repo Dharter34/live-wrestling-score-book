@@ -1,11 +1,15 @@
 export type Ruleset = "nfhs" | "ncaa";
 export type Side = "green" | "red";
-export type MedicalKind = "injury" | "blood";
+export type MedicalKind = "injury" | "blood" | "hnc";
 
 /** NFHS: 90s cumulative injury per wrestler. NCAA: same one injury clock per wrestler, separate from match time. */
 export const INJURY_LIMIT_MS = 90_000;
 /** NFHS blood time; also used for college bouts (labeled in the UI — NCAA book rules here do not define a separate blood cap). */
 export const BLOOD_LIMIT_MS = 300_000;
+/** NFHS HNC evaluation when an AHCP is present. Does not consume the 90-second injury clock. */
+export const HNC_LIMIT_MS = 300_000;
+/** High school: at most two injury time-outs; a third defaults the match. */
+export const NFHS_INJURY_TIMEOUT_LIMIT = 2;
 /**
  * Period-clock corrections may add time up to this far past the period length.
  * Remaining time still cannot go below zero.
@@ -17,6 +21,7 @@ export interface ActiveMedicalClock {
   kind: MedicalKind;
   running: boolean;
   anchorAt: number | null;
+  startedRemainingMs?: number;
 }
 export type Position = "neutral" | Side;
 export type BoutStatus = "live" | "finished";
@@ -36,7 +41,16 @@ export type ActionKind =
   | "pin"
   | "forfeit"
   | "default"
-  | "dq";
+  | "dq"
+  | "choice"
+  | "stoppage"
+  | "misconduct";
+
+export type ChoiceSelection = "top" | "bottom" | "neutral" | "defer";
+
+export type MisconductType = "cmw" | "cm" | "uct";
+
+export type StoppageKind = "injury" | "blood" | "hnc";
 
 export type PenaltyType =
   | "technical"
@@ -80,6 +94,17 @@ export interface ScoreAction {
   notation: string;
   label: string;
   detail?: string;
+  usedMs?: number;
+  recordedAt?: number;
+}
+
+export interface PositionChoice {
+  periodId: string;
+  diskWinner: Side;
+  deferred: boolean;
+  chooser: Side;
+  selected: Exclude<ChoiceSelection, "defer">;
+  wording: string;
 }
 
 export interface BoutResult {
@@ -93,6 +118,10 @@ export interface BoutResult {
   periodId: string;
   /** Elapsed wrestling time at the moment of a fall. */
   fallTimeMs?: number;
+  /** Elapsed wrestling time for fall, technical fall, default, DQ, and ride-out. */
+  endTimeMs?: number;
+  rideOut?: boolean;
+  defaultReason?: string;
 }
 
 export interface Bout {
@@ -118,14 +147,19 @@ export interface Bout {
   cautions: Record<Side, number>;
   actions: ScoreAction[];
   result: BoutResult | null;
-  pending: null | "tech" | "sudden" | "dq-stall" | "dq-chart" | "period";
+  pending: null | "tech" | "sudden" | "dq-stall" | "dq-chart" | "period" | "default" | "injury-choice";
   pendingSide: Side | null;
+  pendingReason?: string | null;
   injuryRemainingMs: Record<Side, number>;
   bloodRemainingMs: Record<Side, number>;
+  hncRemainingMs: Record<Side, number>;
+  injuryTimeouts: Record<Side, number>;
+  hncUsed: Record<Side, boolean>;
   medicalActive: ActiveMedicalClock | null;
   startedAt: string;
   /** Position at the start of each period, before scoring in that period. */
   periodStarts: Record<string, Position>;
+  choices: PositionChoice[];
 }
 
 export interface BookEntry {
@@ -142,9 +176,12 @@ export interface BookEntry {
   resultLabel: string;
   /** Elapsed wrestling time when the bout ended by fall. */
   fallTimeMs?: number;
+  endTimeMs?: number;
+  rideOut?: boolean;
   periods: Array<{ id: string; short: string; green: string; red: string }>;
   actions: ScoreAction[];
   periodStarts?: Record<string, Position>;
+  choices?: PositionChoice[];
 }
 
 const PENALTY_LABEL: Record<PenaltyType, string> = {
@@ -156,10 +193,55 @@ const PENALTY_LABEL: Record<PenaltyType, string> = {
   flagrant: "Flagrant misconduct",
 };
 
-function penaltyNotation(type: PenaltyType, outcome: number | "dq"): string {
-  if (outcome === "dq") return "DQ";
-  if (type === "locked") return `LH${outcome}`;
+function penaltyNotation(type: PenaltyType, outcome: number | "dq", ruleset: Ruleset = "nfhs"): string {
+  if (outcome === "dq") return type === "flagrant" && ruleset === "nfhs" ? "FMC" : "DQ";
+  if (ruleset === "ncaa") {
+    if (type === "locked") return `LH${outcome}`;
+    return `P${outcome}`;
+  }
+  if (type === "technical" || type === "locked") return `TV${outcome}`;
+  if (type === "illegal" || type === "roughness") return `P${outcome}`;
+  if (type === "unsportsmanlike") return `UCM${outcome}`;
   return `P${outcome}`;
+}
+
+export function choiceMark(selected: Exclude<ChoiceSelection, "defer">): string {
+  if (selected === "top") return "Top";
+  if (selected === "bottom") return "Down";
+  return "Neutral";
+}
+
+/** Phone score tables must not show a bare s/t/=, which reads like stalling. */
+export function readableNotation(notation: string): string {
+  if (notation === "s") return "Top";
+  if (notation === "t") return "Down";
+  if (notation === "=") return "Neutral";
+  if (notation === "IT s") return "IT Top";
+  if (notation === "IT t") return "IT Down";
+  if (notation === "IT =") return "IT Neutral";
+  return notation;
+}
+
+export function readableAction(action: ScoreAction): ScoreAction {
+  if (action.kind !== "choice") return action;
+  const notation = readableNotation(action.notation);
+  return notation === action.notation ? action : { ...action, notation };
+}
+
+export function choiceWording(
+  diskWinner: Side,
+  deferred: boolean,
+  chooser: Side,
+  selected: Exclude<ChoiceSelection, "defer">,
+): string {
+  const pick =
+    selected === "top"
+      ? positionChoiceLabel("top", chooser)
+      : selected === "bottom"
+        ? positionChoiceLabel("down", chooser)
+        : `${cornerLabel(chooser)} selects neutral`;
+  if (!deferred) return `${cornerLabel(diskWinner)} has the choice · ${pick}`;
+  return `${cornerLabel(diskWinner)} defers · ${pick}`;
 }
 
 export function otherSide(side: Side): Side {
@@ -208,19 +290,28 @@ export function createBout(input: {
     result: null,
     pending: null,
     pendingSide: null,
+    pendingReason: null,
     injuryRemainingMs: { green: INJURY_LIMIT_MS, red: INJURY_LIMIT_MS },
     bloodRemainingMs: { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS },
+    hncRemainingMs: { green: HNC_LIMIT_MS, red: HNC_LIMIT_MS },
+    injuryTimeouts: { green: 0, red: 0 },
+    hncUsed: { green: false, red: false },
     medicalActive: null,
     startedAt: new Date(input.now ?? Date.now()).toISOString(),
     periodStarts: { p1: "neutral" },
+    choices: [],
   };
 }
 
 export function normalizeBout(raw: Bout): Bout {
-  const injury = raw.injuryRemainingMs ?? { green: INJURY_LIMIT_MS, red: INJURY_LIMIT_MS };
-  const blood = raw.bloodRemainingMs ?? { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS };
+  const remapped = remapLegacyHighSchoolOvertime(raw);
+  const injury = remapped.injuryRemainingMs ?? { green: INJURY_LIMIT_MS, red: INJURY_LIMIT_MS };
+  const blood = remapped.bloodRemainingMs ?? { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS };
+  const hnc = remapped.hncRemainingMs ?? { green: HNC_LIMIT_MS, red: HNC_LIMIT_MS };
+  const timeouts = remapped.injuryTimeouts ?? countedInjuryTimeouts(remapped.actions ?? []);
+  const hncUsed = remapped.hncUsed ?? countedHncUsed(remapped.actions ?? []);
   const next: Bout = {
-    ...raw,
+    ...remapped,
     injuryRemainingMs: {
       green: injury.green ?? INJURY_LIMIT_MS,
       red: injury.red ?? INJURY_LIMIT_MS,
@@ -229,14 +320,87 @@ export function normalizeBout(raw: Bout): Bout {
       green: blood.green ?? BLOOD_LIMIT_MS,
       red: blood.red ?? BLOOD_LIMIT_MS,
     },
-    medicalActive: raw.medicalActive ?? null,
-    periodStarts: raw.periodStarts ?? {},
-    lockedHands: raw.lockedHands ?? countedLockedHands(raw.actions ?? []),
-    chart: recountedChart(raw),
-    cautions: countedCautions(raw.actions ?? []),
+    hncRemainingMs: {
+      green: hnc.green ?? HNC_LIMIT_MS,
+      red: hnc.red ?? HNC_LIMIT_MS,
+    },
+    injuryTimeouts: {
+      green: timeouts.green ?? 0,
+      red: timeouts.red ?? 0,
+    },
+    hncUsed: {
+      green: !!hncUsed.green,
+      red: !!hncUsed.red,
+    },
+    medicalActive: remapped.medicalActive ?? null,
+    periodStarts: remapped.periodStarts ?? {},
+    lockedHands: remapped.lockedHands ?? countedLockedHands(remapped.actions ?? []),
+    chart: recountedChart(remapped),
+    cautions: countedCautions(remapped.actions ?? []),
+    choices: remapped.choices ?? choicesFromActions(remapped.actions ?? []),
+    pendingReason: remapped.pendingReason ?? null,
   };
+  next.actions = (next.actions ?? []).map(readableAction);
   next.periodStarts = filledPeriodStarts(next);
   return next;
+}
+
+function remapLegacyHighSchoolOvertime(raw: Bout): Bout {
+  if (raw.ruleset !== "nfhs") return raw;
+  const mapId = (id: string) => (id === "ro1" ? "tb1-1" : id === "ro2" ? "tb1-2" : id);
+  const periods = (raw.periods ?? []).map((period) => {
+    if (period.id !== "ro1" && period.id !== "ro2") return period;
+    const half = period.id === "ro2" ? 2 : 1;
+    return tiebreakPeriod(1, half);
+  });
+  const actions = (raw.actions ?? []).map((action) =>
+    action.periodId === "ro1" || action.periodId === "ro2" ? { ...action, periodId: mapId(action.periodId) } : action,
+  );
+  const periodStarts = { ...(raw.periodStarts ?? {}) };
+  if (periodStarts.ro1 && !periodStarts["tb1-1"]) periodStarts["tb1-1"] = periodStarts.ro1;
+  if (periodStarts.ro2 && !periodStarts["tb1-2"]) periodStarts["tb1-2"] = periodStarts.ro2;
+  delete periodStarts.ro1;
+  delete periodStarts.ro2;
+  const result = raw.result
+    ? { ...raw.result, periodId: mapId(raw.result.periodId) }
+    : raw.result;
+  return { ...raw, periods, actions, periodStarts, result };
+}
+
+function countedInjuryTimeouts(actions: ScoreAction[]): Record<Side, number> {
+  const counts = { green: 0, red: 0 };
+  for (const action of actions) {
+    if (action.kind === "stoppage" && (action.detail === "injury" || action.detail === "hnc")) counts[action.actor] += 1;
+  }
+  return counts;
+}
+
+function countedHncUsed(actions: ScoreAction[]): Record<Side, boolean> {
+  const used = { green: false, red: false };
+  for (const action of actions) {
+    if (action.kind === "stoppage" && action.detail === "hnc") used[action.actor] = true;
+  }
+  return used;
+}
+
+export function choicesFromActions(actions: ScoreAction[]): PositionChoice[] {
+  const choices: PositionChoice[] = [];
+  for (const action of actions) {
+    if (action.kind !== "choice" || action.detail === "defer") continue;
+    const selected = action.detail === "top" || action.detail === "bottom" || action.detail === "neutral" ? action.detail : null;
+    if (!selected) continue;
+    const diskWinner = (action.notation.startsWith("defer:") ? otherSide(action.actor) : action.actor) as Side;
+    const deferred = action.label.includes("defers") || action.notation.includes("defer");
+    choices.push({
+      periodId: action.periodId,
+      diskWinner: deferred ? otherSide(action.actor) : diskWinner,
+      deferred,
+      chooser: action.actor,
+      selected,
+      wording: action.label,
+    });
+  }
+  return choices;
 }
 
 function isLockedHandsAction(action: ScoreAction): boolean {
@@ -276,12 +440,17 @@ function recountedChart(raw: Bout): Record<Side, number> {
 }
 
 function medicalRemaining(bout: Bout, side: Side, kind: MedicalKind): number {
-  return kind === "injury" ? bout.injuryRemainingMs[side] : bout.bloodRemainingMs[side];
+  if (kind === "injury") return bout.injuryRemainingMs[side];
+  if (kind === "hnc") return bout.hncRemainingMs?.[side] ?? HNC_LIMIT_MS;
+  return bout.bloodRemainingMs[side];
 }
 
 function setMedicalRemaining(bout: Bout, side: Side, kind: MedicalKind, ms: number): void {
   if (kind === "injury") bout.injuryRemainingMs[side] = ms;
-  else bout.bloodRemainingMs[side] = ms;
+  else if (kind === "hnc") {
+    if (!bout.hncRemainingMs) bout.hncRemainingMs = { green: HNC_LIMIT_MS, red: HNC_LIMIT_MS };
+    bout.hncRemainingMs[side] = ms;
+  } else bout.bloodRemainingMs[side] = ms;
 }
 
 export function syncMedical(bout: Bout, now: number): Bout {
@@ -298,6 +467,10 @@ export function syncMedical(bout: Bout, now: number): Bout {
     : { ...active, anchorAt: now, running: true };
   next.running = false;
   next.anchorAt = null;
+  if (exhausted) {
+    logStoppage(next, active.side, active.kind, consumed, true);
+    applyStoppageAftermath(next, active.side, active.kind, true);
+  }
   return next;
 }
 
@@ -322,6 +495,11 @@ export function boutHasMaterialProgress(bout: Bout): boolean {
   if (bout.bloodRemainingMs.green < BLOOD_LIMIT_MS || bout.bloodRemainingMs.red < BLOOD_LIMIT_MS) {
     return true;
   }
+  if ((bout.hncRemainingMs?.green ?? HNC_LIMIT_MS) < HNC_LIMIT_MS || (bout.hncRemainingMs?.red ?? HNC_LIMIT_MS) < HNC_LIMIT_MS) {
+    return true;
+  }
+  if ((bout.injuryTimeouts?.green ?? 0) > 0 || (bout.injuryTimeouts?.red ?? 0) > 0) return true;
+  if (bout.hncUsed?.green || bout.hncUsed?.red) return true;
   return false;
 }
 
@@ -344,11 +522,93 @@ export function leader(bout: Bout): Side | null {
   return total.green > total.red ? "green" : "red";
 }
 
+const REGULATION_IDS = new Set(["p1", "p2", "p3"]);
+
+function isRegulationPeriod(periodId: string): boolean {
+  return REGULATION_IDS.has(periodId);
+}
+
+/** First scoring moment in regulation. Simultaneous points to both wrestlers count as no first score. */
+export function firstRegulationScore(actions: ScoreAction[]): { side: Side | null; actionIds: string[] } {
+  const regulation = actions.filter((action) => isRegulationPeriod(action.periodId));
+  let index = 0;
+  while (index < regulation.length) {
+    const start = regulation[index]!;
+    const group: ScoreAction[] = [start];
+    let cursor = index + 1;
+    while (
+      cursor < regulation.length &&
+      regulation[cursor]!.periodId === start.periodId &&
+      regulation[cursor]!.clockMs === start.clockMs &&
+      start.recordedAt != null &&
+      regulation[cursor]!.recordedAt === start.recordedAt
+    ) {
+      group.push(regulation[cursor]!);
+      cursor += 1;
+    }
+    const scoring = group.filter((action) => action.points > 0 && action.beneficiary);
+    if (scoring.length > 0) {
+      const sides = new Set(scoring.map((action) => action.beneficiary));
+      if (sides.size !== 1) return { side: null, actionIds: [] };
+      return { side: scoring[0]!.beneficiary, actionIds: scoring.map((action) => action.id) };
+    }
+    index = cursor;
+  }
+  return { side: null, actionIds: [] };
+}
+
+export function firstPointActionIds(actions: ScoreAction[]): Set<string> {
+  return new Set(firstRegulationScore(actions).actionIds);
+}
+
 export function periodNotation(bout: Bout, side: Side, periodId: string): string {
+  const circled = firstPointActionIds(bout.actions);
   return bout.actions
     .filter((action) => action.periodId === periodId && action.actor === side && action.notation)
-    .map((action) => action.notation)
+    .map((action) => {
+      const notation = readableNotation(action.notation);
+      return circled.has(action.id) ? `(${notation})` : notation;
+    })
     .join(" ");
+}
+
+export function chronologicalSequence(actions: ScoreAction[]): string {
+  const circled = firstPointActionIds(actions);
+  return actions
+    .filter((action) => action.notation)
+    .map((action) => {
+      const notation = readableNotation(action.notation);
+      const mark = circled.has(action.id) ? `(${notation})` : notation;
+      const who = action.actor === "green" ? "G" : "R";
+      return `${who}:${mark}`;
+    })
+    .join(" ");
+}
+
+export function formatChoices(choices: PositionChoice[] | undefined): string {
+  if (!choices || choices.length === 0) return "";
+  return choices.map((choice) => `${choice.periodId.toUpperCase()} ${choice.wording}`).join("; ");
+}
+
+export function hasUnsportsmanlike(bout: Pick<Bout, "actions">, side: Side): boolean {
+  return bout.actions.some(
+    (action) =>
+      action.actor === side &&
+      (action.detail === "unsportsmanlike" ||
+        action.detail === "uct" ||
+        action.notation.startsWith("UCM") ||
+        action.notation === "UCT" ||
+        action.label === "Unsportsmanlike conduct"),
+  );
+}
+
+/** UTB choice: unsportsmanlike supersedes first regulation points. Null means disk toss. */
+export function ultimateTiebreakChooser(bout: Bout): Side | null {
+  const greenUsc = hasUnsportsmanlike(bout, "green");
+  const redUsc = hasUnsportsmanlike(bout, "red");
+  if (greenUsc && !redUsc) return "red";
+  if (redUsc && !greenUsc) return "green";
+  return firstRegulationScore(bout.actions).side;
 }
 
 export function formatClock(ms: number): string {
@@ -376,18 +636,68 @@ export function elapsedMatchMs(bout: Bout): number {
   return elapsed;
 }
 
-export function fallBookLabel(fallTimeMs?: number | null): string {
-  if (fallTimeMs == null) return "Fall";
-  return `Fall ${formatElapsed(fallTimeMs)}`;
+export function resultAbbreviation(winType: WinType, rideOut = false): string {
+  if (rideOut) return "RO";
+  switch (winType) {
+    case "fall":
+      return "F";
+    case "tech":
+      return "TF";
+    case "major":
+      return "MD";
+    case "decision":
+      return "Dec";
+    case "forfeit":
+      return "For";
+    case "default":
+      return "Def";
+    case "dq":
+      return "DQ";
+  }
 }
 
-export function bookResultLabel(entry: Pick<BookEntry, "winType" | "resultLabel" | "fallTimeMs">): string {
-  if (entry.winType === "fall") {
-    if (entry.fallTimeMs != null) return fallBookLabel(entry.fallTimeMs);
-    if (entry.resultLabel) return entry.resultLabel;
-    return "Fall";
+export function needsCompletionTime(winType: WinType, rideOut = false): boolean {
+  return rideOut || winType === "fall" || winType === "tech" || winType === "default" || winType === "dq";
+}
+
+export function fallBookLabel(fallTimeMs?: number | null): string {
+  if (fallTimeMs == null) return "F";
+  return `F ${formatElapsed(fallTimeMs)}`;
+}
+
+export function completionBookLabel(winType: WinType, timeMs?: number | null, rideOut = false): string {
+  const abbr = resultAbbreviation(winType, rideOut);
+  if (timeMs == null || !needsCompletionTime(winType, rideOut)) return abbr;
+  return `${abbr} ${formatElapsed(timeMs)}`;
+}
+
+export function bookResultLabel(
+  entry: Pick<BookEntry, "winType" | "resultLabel" | "fallTimeMs" | "endTimeMs" | "rideOut">,
+): string {
+  const time = entry.endTimeMs ?? entry.fallTimeMs;
+  if (entry.rideOut) return completionBookLabel("decision", time, true);
+  if (needsCompletionTime(entry.winType)) {
+    if (time != null) return completionBookLabel(entry.winType, time);
+    if (entry.resultLabel) {
+      const abbr = resultAbbreviation(entry.winType);
+      return new RegExp(`(?:^|\\b)${abbr}(?:\\b|$)`).test(entry.resultLabel)
+        ? entry.resultLabel
+        : `${entry.resultLabel} · ${abbr}`;
+    }
+    return resultAbbreviation(entry.winType);
   }
-  return entry.resultLabel;
+  const abbr = resultAbbreviation(entry.winType);
+  if (entry.resultLabel && new RegExp(`(?:^|\\b)${abbr}(?:\\b|$)`).test(entry.resultLabel)) return entry.resultLabel;
+  return entry.resultLabel ? `${entry.resultLabel} · ${abbr}` : abbr;
+}
+
+export function uiResultLabel(entry: Pick<BookEntry, "winType" | "resultLabel" | "fallTimeMs" | "endTimeMs" | "rideOut">): string {
+  const time = entry.endTimeMs ?? entry.fallTimeMs;
+  if (entry.rideOut) return time != null ? `Ride-out ${formatElapsed(time)}` : "Ride-out";
+  if (entry.winType === "fall") return time != null ? `Fall ${formatElapsed(time)}` : "Fall";
+  const longer = resultLabel(entry.winType);
+  if (time != null && needsCompletionTime(entry.winType)) return `${longer} ${formatElapsed(time)}`;
+  return entry.resultLabel || longer;
 }
 
 export function formatRiding(ms: number): string {
@@ -513,7 +823,11 @@ function afterPoints(bout: Bout, scorer: Side): void {
     return;
   }
   const period = currentPeriod(bout);
-  if (period.kind === "sudden" || period.kind === "ultimate" || period.kind === "rideout") {
+  const suddenHere =
+    period.kind === "sudden" ||
+    period.kind === "ultimate" ||
+    (period.kind === "rideout" && bout.ruleset === "ncaa");
+  if (suddenHere) {
     const scoredHere = bout.actions.some(
       (action) => action.periodId === period.id && action.points > 0 && action.kind !== "riding" && action.kind !== "rideout",
     );
@@ -565,32 +879,178 @@ export function setRunning(bout: Bout, running: boolean, now: number): Bout {
   return next;
 }
 
+function stoppageNotation(kind: StoppageKind, usedMs: number, extra = ""): string {
+  const mark = kind === "injury" ? "IT" : kind === "blood" ? "BT" : "HNC";
+  const time = formatElapsed(usedMs);
+  return extra ? `${mark} ${time} ${extra}` : `${mark} ${time}`;
+}
+
+function logStoppage(bout: Bout, side: Side, kind: MedicalKind, usedMs: number, expired: boolean): void {
+  if (kind !== "injury" && kind !== "blood" && kind !== "hnc") return;
+  const label = kind === "injury" ? "Injury time-out" : kind === "blood" ? "Blood time" : "HNC evaluation";
+  award(
+    bout,
+    side,
+    null,
+    "stoppage",
+    0,
+    stoppageNotation(kind, usedMs, expired ? "expired" : ""),
+    expired ? `${label} expired` : label,
+    kind,
+  );
+  const last = bout.actions.at(-1);
+  if (last) last.usedMs = usedMs;
+}
+
+function applyStoppageAftermath(bout: Bout, side: Side, kind: MedicalKind, expired: boolean): void {
+  if (bout.ruleset !== "nfhs") return;
+  if (kind === "hnc" && expired) {
+    bout.pending = "default";
+    bout.pendingSide = otherSide(side);
+    bout.pendingReason = "HNC time expired";
+    return;
+  }
+  if (kind === "injury" && expired) {
+    bout.pending = "default";
+    bout.pendingSide = otherSide(side);
+    bout.pendingReason = "Injury time expired";
+    return;
+  }
+  if (kind === "blood" && expired) {
+    bout.pending = "default";
+    bout.pendingSide = otherSide(side);
+    bout.pendingReason = "Blood time expired";
+    return;
+  }
+  if (kind === "injury" || kind === "hnc") {
+    const count = bout.injuryTimeouts?.[side] ?? 0;
+    if (count >= 3) {
+      bout.pending = "default";
+      bout.pendingSide = otherSide(side);
+      bout.pendingReason = "Third injury time-out";
+      return;
+    }
+    if (count === 2) {
+      bout.pending = "injury-choice";
+      bout.pendingSide = otherSide(side);
+      bout.pendingReason = "Second injury time-out";
+    }
+  }
+}
+
 export function stopMedicalClock(bout: Bout, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (!next.medicalActive) return next;
+  const active = next.medicalActive;
+  const remaining = medicalRemaining(next, active.side, active.kind);
+  const started = active.startedRemainingMs ?? remaining;
+  const usedMs = Math.max(0, started - remaining);
   next.medicalActive = null;
   next.running = false;
   next.anchorAt = null;
+  logStoppage(next, active.side, active.kind, usedMs, remaining <= 0);
+  applyStoppageAftermath(next, active.side, active.kind, remaining <= 0);
   return next;
 }
 
 export function startMedicalClock(bout: Bout, side: Side, kind: MedicalKind, now: number): Bout {
   let next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
+  if (kind === "hnc" && next.ruleset !== "nfhs") return next;
   if (medicalRemaining(next, side, kind) <= 0) return next;
   if (next.medicalActive) {
     next = stopMedicalClock(next, now);
     next = syncBout(next, now);
   }
+  if (!next.injuryTimeouts) next.injuryTimeouts = { green: 0, red: 0 };
+  if (!next.hncUsed) next.hncUsed = { green: false, red: false };
+  if (next.ruleset === "nfhs" && (kind === "injury" || kind === "hnc")) {
+    if (kind === "hnc" && next.hncUsed[side]) {
+      next.pending = "default";
+      next.pendingSide = otherSide(side);
+      next.pendingReason = "Second HNC evaluation";
+      next.running = false;
+      next.anchorAt = null;
+      return next;
+    }
+    if (next.injuryTimeouts[side] >= NFHS_INJURY_TIMEOUT_LIMIT && kind === "injury") {
+      next.pending = "default";
+      next.pendingSide = otherSide(side);
+      next.pendingReason = "Third injury time-out";
+      next.running = false;
+      next.anchorAt = null;
+      return next;
+    }
+    next.injuryTimeouts[side] += 1;
+    if (kind === "hnc") next.hncUsed[side] = true;
+  }
   next.running = false;
   next.anchorAt = null;
-  next.medicalActive = { side, kind, running: true, anchorAt: now };
+  next.pending = next.pending === "period" ? next.pending : next.pending;
+  const startedRemainingMs = medicalRemaining(next, side, kind);
+  next.medicalActive = { side, kind, running: true, anchorAt: now, startedRemainingMs };
   return next;
 }
 
 export function medicalClockLabel(kind: MedicalKind, ruleset: Ruleset): string {
+  if (kind === "hnc") return "HNC";
   if (kind === "injury") return ruleset === "ncaa" ? "Injury (NCAA)" : "Injury";
   return ruleset === "ncaa" ? "Blood (5:00 HS-style)" : "Blood";
+}
+
+export function recordInjuryChoice(
+  bout: Bout,
+  chooser: Side,
+  selected: Exclude<ChoiceSelection, "defer">,
+  now: number,
+): Bout {
+  const next = syncBout(cloneBout(bout), now);
+  if (next.status !== "live") return next;
+  const mark = choiceMark(selected);
+  award(next, chooser, null, "choice", 0, `IT ${mark}`, `${cornerLabel(chooser)} choice after second injury time-out · ${choiceWording(chooser, false, chooser, selected)}`, selected);
+  if (selected === "top") next.position = chooser;
+  else if (selected === "bottom") next.position = otherSide(chooser);
+  else next.position = "neutral";
+  rememberOpenPeriodStart(next);
+  next.pending = null;
+  next.pendingSide = null;
+  next.pendingReason = null;
+  return next;
+}
+
+export function recordPeriodChoice(
+  bout: Bout,
+  diskWinner: Side,
+  deferred: boolean,
+  chooser: Side,
+  selected: Exclude<ChoiceSelection, "defer">,
+  now: number,
+): Bout {
+  const next = syncBout(cloneBout(bout), now);
+  if (next.status !== "live") return next;
+  const wording = choiceWording(diskWinner, deferred, chooser, selected);
+  if (deferred) {
+    award(next, diskWinner, null, "choice", 0, "Defer", `${cornerLabel(diskWinner)} defers`, "defer");
+  }
+  award(next, chooser, null, "choice", 0, choiceMark(selected), wording, selected);
+  if (selected === "top") next.position = chooser;
+  else if (selected === "bottom") next.position = otherSide(chooser);
+  else next.position = "neutral";
+  if (!next.periodStarts) next.periodStarts = {};
+  next.periodStarts[currentPeriod(next).id] = next.position;
+  if (!next.choices) next.choices = [];
+  next.choices = [
+    ...next.choices.filter((choice) => choice.periodId !== currentPeriod(next).id),
+    {
+      periodId: currentPeriod(next).id,
+      diskWinner,
+      deferred,
+      chooser,
+      selected,
+      wording,
+    },
+  ];
+  return next;
 }
 
 export function setPosition(bout: Bout, position: Position): Bout {
@@ -649,6 +1109,7 @@ function award(
   notation: string,
   label: string,
   detail?: string,
+  recordedAt?: number,
 ): void {
   pushAction(bout, {
     periodId: currentPeriod(bout).id,
@@ -660,6 +1121,7 @@ function award(
     notation,
     label,
     detail,
+    recordedAt: recordedAt ?? Date.now(),
   });
 }
 
@@ -676,7 +1138,7 @@ export function scoreMove(
   const points = kind === "takedown" ? 3 : kind === "reversal" ? 2 : 1;
   const notation = kind === "takedown" ? "T3" : kind === "reversal" ? "R2" : "E1";
   const label = kind === "takedown" ? "Takedown" : kind === "reversal" ? "Reversal" : "Escape";
-  award(next, side, side, kind, points, notation, label);
+  award(next, side, side, kind, points, notation, label, undefined, now);
   if (kind === "escape") next.position = "neutral";
   else next.position = side;
   next.pending = null;
@@ -690,7 +1152,7 @@ export function scoreNearFall(bout: Bout, side: Side, points: 2 | 3 | 4, now: nu
   if (next.status !== "live") return next;
   if (!canScoreNearFall(next.position, side)) return next;
   rememberScoringPeriodStart(next);
-  award(next, side, side, "nearfall", points, `N${points}`, `Near fall ${points}`);
+  award(next, side, side, "nearfall", points, `N${points}`, `Near fall ${points}`, undefined, now);
   next.position = side;
   next.pending = null;
   next.pendingSide = null;
@@ -706,15 +1168,15 @@ export function scoreStalling(bout: Bout, offender: Side, now: number): Bout {
   const count = next.stalling[offender];
   const opponent = otherSide(offender);
   if (count === 1) {
-    award(next, offender, null, "stalling", 0, "Sw", "Stalling warning");
+    award(next, offender, null, "stalling", 0, "Sw", "Stalling warning", undefined, now);
   } else if (count === 2 || count === 3) {
-    award(next, offender, opponent, "stalling", 1, "S1", "Stalling");
+    award(next, offender, opponent, "stalling", 1, "S1", "Stalling", undefined, now);
     afterPoints(next, opponent);
   } else if (count === 4) {
-    award(next, offender, opponent, "stalling", 2, "S2", "Stalling");
+    award(next, offender, opponent, "stalling", 2, "S2", "Stalling", undefined, now);
     afterPoints(next, opponent);
   } else {
-    award(next, offender, null, "stalling", 0, "DQ", "Stalling disqualification");
+    award(next, offender, null, "stalling", 0, "DQ", "Stalling disqualification", undefined, now);
     next.pending = "dq-stall";
     next.pendingSide = offender;
     next.running = false;
@@ -755,10 +1217,10 @@ export function scoreCaution(bout: Bout, offender: Side, now: number): Bout {
   next.cautions[offender] = cautionCount(next, offender) + 1;
   const count = next.cautions[offender];
   if (count <= FREE_CAUTION_WARNINGS) {
-    award(next, offender, null, "caution", 0, "C", "Caution");
+    award(next, offender, null, "caution", 0, "C", "Caution", undefined, now);
   } else {
     const opponent = otherSide(offender);
-    award(next, offender, opponent, "caution", 1, "C1", "Caution penalty");
+    award(next, offender, opponent, "caution", 1, "C1", "Caution penalty", undefined, now);
     afterPoints(next, opponent);
   }
   return next;
@@ -782,14 +1244,15 @@ export function scorePenalty(bout: Bout, offender: Side, type: PenaltyType, now:
   rememberScoringPeriodStart(next);
   if (!next.lockedHands) next.lockedHands = { green: 0, red: 0 };
   if (type === "flagrant") {
-    award(next, offender, null, "dq", 0, "DQ", "Flagrant misconduct");
+    const mark = next.ruleset === "nfhs" ? "FMC" : "DQ";
+    award(next, offender, null, "dq", 0, mark, "Flagrant misconduct", "flagrant", now);
     return finishBout(next, otherSide(offender), "dq", now);
   }
   if (type === "locked") {
     next.lockedHands[offender] += 1;
     const outcome = lockedHandsOutcome(next.lockedHands[offender]);
     if (outcome === "dq") {
-      award(next, offender, null, "penalty", 0, penaltyNotation(type, "dq"), PENALTY_LABEL[type], type);
+      award(next, offender, null, "penalty", 0, penaltyNotation(type, "dq", next.ruleset), PENALTY_LABEL[type], type, now);
       next.pending = "dq-chart";
       next.pendingSide = offender;
       next.running = false;
@@ -797,14 +1260,14 @@ export function scorePenalty(bout: Bout, offender: Side, type: PenaltyType, now:
       return next;
     }
     const opponent = otherSide(offender);
-    award(next, offender, opponent, "penalty", outcome, penaltyNotation(type, outcome), PENALTY_LABEL[type], type);
+    award(next, offender, opponent, "penalty", outcome, penaltyNotation(type, outcome, next.ruleset), PENALTY_LABEL[type], type, now);
     afterPoints(next, opponent);
     return next;
   }
   next.chart[offender] += 1;
   const outcome = chartPoints(next.chart[offender]);
   if (outcome === "dq") {
-    award(next, offender, null, "penalty", 0, penaltyNotation(type, "dq"), PENALTY_LABEL[type], type);
+    award(next, offender, null, "penalty", 0, penaltyNotation(type, "dq", next.ruleset), PENALTY_LABEL[type], type, now);
     next.pending = "dq-chart";
     next.pendingSide = offender;
     next.running = false;
@@ -812,9 +1275,84 @@ export function scorePenalty(bout: Bout, offender: Side, type: PenaltyType, now:
     return next;
   }
   const opponent = otherSide(offender);
-  award(next, offender, opponent, "penalty", outcome, penaltyNotation(type, outcome), PENALTY_LABEL[type], type);
+  award(next, offender, opponent, "penalty", outcome, penaltyNotation(type, outcome, next.ruleset), PENALTY_LABEL[type], type, now);
   afterPoints(next, opponent);
   return next;
+}
+
+export function coachMisconductCount(actions: ScoreAction[], side: Side): { warnings: number; penalties: number } {
+  let warnings = 0;
+  let penalties = 0;
+  for (const action of actions) {
+    if (action.actor !== side || action.kind !== "misconduct") continue;
+    if (action.detail === "cmw") warnings += 1;
+    if (action.detail === "cm") penalties += 1;
+  }
+  return { warnings, penalties };
+}
+
+export function uctCount(actions: ScoreAction[], side: Side): number {
+  return actions.filter((action) => action.actor === side && action.kind === "misconduct" && action.detail === "uct").length;
+}
+
+export function teamPointsForCoachCall(kind: MisconductType, priorPenalties: number): number {
+  if (kind === "cmw") return 0;
+  if (kind === "uct") return priorPenalties <= 0 ? 1 : 2;
+  return priorPenalties <= 0 ? 1 : 2;
+}
+
+export function scoreCoachCall(bout: Bout, side: Side, kind: MisconductType, now: number): Bout {
+  const next = syncBout(cloneBout(bout), now);
+  if (next.status !== "live") return next;
+  rememberScoringPeriodStart(next);
+  if (kind === "cmw") {
+    award(next, side, null, "misconduct", 0, "CMw", "Coach misconduct warning", "cmw", now);
+    return next;
+  }
+  if (kind === "cm") {
+    const prior = coachMisconductCount(next.actions, side).penalties;
+    const teamPoints = teamPointsForCoachCall("cm", prior);
+    const removed = prior >= 1;
+    award(
+      next,
+      side,
+      null,
+      "misconduct",
+      0,
+      "CM",
+      removed ? "Coach misconduct · coach removed" : "Coach misconduct",
+      "cm",
+      now,
+    );
+    const last = next.actions.at(-1);
+    if (last) last.points = 0;
+    void teamPoints;
+    return next;
+  }
+  const prior = uctCount(next.actions, side);
+  award(
+    next,
+    side,
+    null,
+    "misconduct",
+    0,
+    "UCT",
+    prior >= 1 ? "Unsportsmanlike conduct · team · removed" : "Unsportsmanlike conduct · team",
+    "uct",
+    now,
+  );
+  return next;
+}
+
+export function recordDefault(bout: Bout, winner: Side, now: number, reason?: string): Bout {
+  const next = syncBout(cloneBout(bout), now);
+  if (next.status !== "live") return next;
+  rememberScoringPeriodStart(next);
+  const loser = otherSide(winner);
+  award(next, loser, null, "default", 0, "Def", reason ? `Default · ${reason}` : "Default", reason);
+  const finished = finishBout(next, winner, "default", now);
+  if (finished.result && reason) finished.result.defaultReason = reason;
+  return finished;
 }
 
 export function resultLabel(winType: WinType): string {
@@ -842,7 +1380,7 @@ export function classifyMargin(points: number): WinType {
   return "decision";
 }
 
-export function finishBout(bout: Bout, winner: Side, winType: WinType, now: number): Bout {
+export function finishBout(bout: Bout, winner: Side, winType: WinType, now: number, rideOut = false): Bout {
   const next = syncBout(cloneBout(bout), now);
   const total = scores(next);
   next.status = "finished";
@@ -850,17 +1388,25 @@ export function finishBout(bout: Bout, winner: Side, winType: WinType, now: numb
   next.anchorAt = null;
   next.pending = null;
   next.pendingSide = null;
-  const fallTimeMs = winType === "fall" ? elapsedMatchMs(next) : undefined;
+  next.pendingReason = null;
+  const endTimeMs = needsCompletionTime(winType, rideOut) ? elapsedMatchMs(next) : undefined;
+  const fallTimeMs = winType === "fall" ? endTimeMs : undefined;
   next.result = {
     winner,
     winType,
-    label: winType === "fall" ? fallBookLabel(fallTimeMs) : resultLabel(winType),
+    label: rideOut
+      ? completionBookLabel("decision", endTimeMs, true)
+      : needsCompletionTime(winType)
+        ? `${resultLabel(winType)} · ${completionBookLabel(winType, endTimeMs)}`
+        : `${resultLabel(winType)} · ${resultAbbreviation(winType)}`,
     greenScore: total.green,
     redScore: total.red,
     endedAt: new Date(now).toISOString(),
     clockMs: next.remainingMs,
     periodId: currentPeriod(next).id,
     ...(fallTimeMs != null ? { fallTimeMs } : {}),
+    ...(endTimeMs != null ? { endTimeMs } : {}),
+    ...(rideOut ? { rideOut: true } : {}),
   };
   return next;
 }
@@ -984,6 +1530,11 @@ export function endPeriod(bout: Bout, now: number): Bout {
     if (next.ruleset === "ncaa") maybeAwardRiding(next);
     const decided = decideIfPossible(next, now);
     if (decided) return decided;
+    if (next.ruleset === "nfhs") {
+      addPeriod(next, tiebreakPeriod(1, 1));
+      next.position = "neutral";
+      return next;
+    }
     addPeriod(next, rideoutPeriod(1));
     next.position = "neutral";
     return next;
@@ -1002,22 +1553,22 @@ export function endPeriod(bout: Bout, now: number): Bout {
     const decided = decideIfPossible(next, now);
     if (decided) return decided;
     if (next.position === "green" || next.position === "red") {
-      award(next, next.position, next.position, "rideout", 1, "RT1", "Ride-out");
-      return finishBout(next, next.position, "decision", now);
+      award(next, next.position, next.position, "rideout", 1, "RO1", "Ride-out");
+      return finishBout(next, next.position, "decision", now, true);
     }
     next.pending = "period";
     return next;
   }
 
-  if (period.kind === "tiebreak" && period.short === "TB1") {
+  if (period.kind === "tiebreak" && (period.short === "TB1" || period.id.endsWith("-1"))) {
     addPeriod(next, tiebreakPeriod(period.round, 2));
     next.position = "neutral";
     return next;
   }
 
-  if (period.kind === "tiebreak" && period.short === "TB2") {
+  if (period.kind === "tiebreak" && (period.short === "TB2" || period.id.endsWith("-2"))) {
     if (next.ruleset === "ncaa") maybeAwardRiding(next);
-    let decided = decideIfPossible(next, now);
+    const decided = decideIfPossible(next, now);
     if (decided) return decided;
     if (next.ruleset === "ncaa") {
       const advantage = ridingAdvantage(next);
@@ -1038,8 +1589,8 @@ export function endPeriod(bout: Bout, now: number): Bout {
     const decided = decideIfPossible(next, now);
     if (decided) return decided;
     if (next.position === "green" || next.position === "red") {
-      award(next, next.position, next.position, "rideout", 1, "RT1", "Ride-out");
-      return finishBout(next, next.position, "decision", now);
+      award(next, next.position, next.position, "rideout", 1, "RO", "Ride-out");
+      return finishBout(next, next.position, "decision", now, true);
     }
     next.pending = "period";
     return next;
@@ -1060,8 +1611,12 @@ export function confirmPending(bout: Bout, now: number): Bout {
   if ((next.pending === "dq-stall" || next.pending === "dq-chart") && next.pendingSide) {
     return finishBout(next, otherSide(next.pendingSide), "dq", now);
   }
+  if (next.pending === "default" && next.pendingSide) {
+    return recordDefault(next, next.pendingSide, now, next.pendingReason ?? undefined);
+  }
   next.pending = null;
   next.pendingSide = null;
+  next.pendingReason = null;
   return next;
 }
 
@@ -1087,6 +1642,8 @@ export function toBookEntry(bout: Bout): BookEntry {
     winType: bout.result.winType,
     resultLabel: bout.result.label,
     ...(bout.result.fallTimeMs != null ? { fallTimeMs: bout.result.fallTimeMs } : {}),
+    ...(bout.result.endTimeMs != null ? { endTimeMs: bout.result.endTimeMs } : {}),
+    ...(bout.result.rideOut ? { rideOut: true } : {}),
     periods: bout.periods.map((period) => ({
       id: period.id,
       short: period.short,
@@ -1095,6 +1652,7 @@ export function toBookEntry(bout: Bout): BookEntry {
     })),
     actions: bout.actions,
     periodStarts: { ...bout.periodStarts },
+    choices: [...(bout.choices ?? choicesFromActions(bout.actions))],
   };
 }
 
@@ -1159,6 +1717,9 @@ export function replayBoutActions(bout: Bout, actions: ScoreAction[]): Bout | nu
   next.chart = { green: 0, red: 0 };
   next.lockedHands = { green: 0, red: 0 };
   next.cautions = { green: 0, red: 0 };
+  next.injuryTimeouts = { green: 0, red: 0 };
+  next.hncUsed = { green: false, red: false };
+  next.choices = [];
   next.ridingAwarded = false;
   next.periodStarts = filledPeriodStarts({ ...next, actions: bout.actions });
 
@@ -1213,7 +1774,14 @@ function applyRevision(action: ScoreAction, revision: ActionRevision): ScoreActi
       beneficiary: action.beneficiary ? otherSide(revision.actor) : null,
     };
   }
-  if (action.kind === "dq" || action.kind === "forfeit" || action.kind === "default") {
+  if (
+    action.kind === "dq" ||
+    action.kind === "forfeit" ||
+    action.kind === "default" ||
+    action.kind === "choice" ||
+    action.kind === "stoppage" ||
+    action.kind === "misconduct"
+  ) {
     return { ...action, actor: revision.actor };
   }
   return null;
@@ -1242,10 +1810,12 @@ function penaltyTypeOf(action: ScoreAction): PenaltyType {
     return detail;
   }
   if (action.notation.startsWith("LH") || action.label === "Locked hands") return "locked";
+  if (action.notation.startsWith("TV") && action.label === "Locked hands") return "locked";
   if (action.label === "Illegal hold") return "illegal";
   if (action.label === "Unnecessary roughness") return "roughness";
-  if (action.label === "Unsportsmanlike conduct") return "unsportsmanlike";
-  if (action.label === "Flagrant misconduct") return "flagrant";
+  if (action.label === "Unsportsmanlike conduct" || action.notation.startsWith("UCM")) return "unsportsmanlike";
+  if (action.label === "Flagrant misconduct" || action.notation === "FMC") return "flagrant";
+  if (action.notation.startsWith("TV")) return "technical";
   return "technical";
 }
 
@@ -1340,8 +1910,9 @@ function applyRecordedAction(bout: Bout, recorded: ScoreAction): boolean {
         kind: "dq",
         beneficiary: null,
         points: 0,
-        notation: "DQ",
+        notation: bout.ruleset === "nfhs" ? "FMC" : "DQ",
         label: recorded.label || "Flagrant misconduct",
+        detail: "flagrant",
       });
       return true;
     }
@@ -1355,7 +1926,7 @@ function applyRecordedAction(bout: Bout, recorded: ScoreAction): boolean {
           kind: "penalty",
           beneficiary: null,
           points: 0,
-          notation: penaltyNotation(type, "dq"),
+          notation: penaltyNotation(type, "dq", bout.ruleset),
           label: PENALTY_LABEL[type],
           detail: type,
         });
@@ -1366,7 +1937,7 @@ function applyRecordedAction(bout: Bout, recorded: ScoreAction): boolean {
         kind: "penalty",
         beneficiary: otherSide(actor),
         points: outcome,
-        notation: penaltyNotation(type, outcome),
+        notation: penaltyNotation(type, outcome, bout.ruleset),
         label: PENALTY_LABEL[type],
         detail: type,
       });
@@ -1380,7 +1951,7 @@ function applyRecordedAction(bout: Bout, recorded: ScoreAction): boolean {
         kind: "penalty",
         beneficiary: null,
         points: 0,
-        notation: penaltyNotation(type, "dq"),
+        notation: penaltyNotation(type, "dq", bout.ruleset),
         label: PENALTY_LABEL[type],
         detail: type,
       });
@@ -1391,10 +1962,38 @@ function applyRecordedAction(bout: Bout, recorded: ScoreAction): boolean {
       kind: "penalty",
       beneficiary: otherSide(actor),
       points: outcome,
-      notation: penaltyNotation(type, outcome),
+      notation: penaltyNotation(type, outcome, bout.ruleset),
       label: PENALTY_LABEL[type],
       detail: type,
     });
+    return true;
+  }
+  if (recorded.kind === "choice") {
+    bout.actions.push({ ...recorded, beneficiary: null, points: 0 });
+    if (recorded.detail === "top") bout.position = actor;
+    else if (recorded.detail === "bottom") bout.position = otherSide(actor);
+    else if (recorded.detail === "neutral") bout.position = "neutral";
+    if (recorded.detail !== "defer") {
+      if (!bout.periodStarts) bout.periodStarts = {};
+      bout.periodStarts[recorded.periodId] = bout.position;
+    }
+    bout.choices = choicesFromActions(bout.actions);
+    return true;
+  }
+  if (recorded.kind === "stoppage") {
+    bout.actions.push({ ...recorded, beneficiary: null, points: 0 });
+    if (!bout.injuryTimeouts) bout.injuryTimeouts = { green: 0, red: 0 };
+    if (!bout.hncUsed) bout.hncUsed = { green: false, red: false };
+    if (recorded.detail === "injury" || recorded.detail === "hnc") bout.injuryTimeouts[actor] += 1;
+    if (recorded.detail === "hnc") bout.hncUsed[actor] = true;
+    return true;
+  }
+  if (recorded.kind === "misconduct") {
+    bout.actions.push({ ...recorded, beneficiary: null, points: 0 });
+    return true;
+  }
+  if (recorded.kind === "default") {
+    bout.actions.push({ ...recorded, beneficiary: null, points: 0, notation: recorded.notation || "Def" });
     return true;
   }
   if (recorded.kind === "dq") {
@@ -1451,7 +2050,11 @@ function recomputeLivePending(bout: Bout): void {
     return;
   }
   const period = currentPeriod(bout);
-  if (period.kind === "sudden" || period.kind === "ultimate" || period.kind === "rideout") {
+  const suddenHere =
+    period.kind === "sudden" ||
+    period.kind === "ultimate" ||
+    (period.kind === "rideout" && bout.ruleset === "ncaa");
+  if (suddenHere) {
     const scoredHere = bout.actions.some(
       (action) =>
         action.periodId === period.id && action.points > 0 && action.kind !== "riding" && action.kind !== "rideout",
@@ -1476,7 +2079,7 @@ function recomputeFinishedResult(bout: Bout): boolean {
       ...bout.result,
       winner: pin.actor,
       winType: "fall",
-      label: bout.result.fallTimeMs != null ? fallBookLabel(bout.result.fallTimeMs) : bout.result.label || "Fall",
+      label: bout.result.fallTimeMs != null ? `Fall · ${fallBookLabel(bout.result.fallTimeMs)}` : bout.result.label || "Fall",
       greenScore: total.green,
       redScore: total.red,
     };
@@ -1564,14 +2167,21 @@ function boutFromBookEntry(entry: BookEntry): Bout {
       clockMs: 0,
       periodId: periods[periods.length - 1]?.id ?? "p1",
       ...(entry.fallTimeMs != null ? { fallTimeMs: entry.fallTimeMs } : {}),
+      ...(entry.endTimeMs != null ? { endTimeMs: entry.endTimeMs } : {}),
+      ...(entry.rideOut ? { rideOut: true } : {}),
     },
     pending: null,
     pendingSide: null,
     injuryRemainingMs: { green: INJURY_LIMIT_MS, red: INJURY_LIMIT_MS },
     bloodRemainingMs: { green: BLOOD_LIMIT_MS, red: BLOOD_LIMIT_MS },
+    hncRemainingMs: { green: HNC_LIMIT_MS, red: HNC_LIMIT_MS },
+    injuryTimeouts: { green: 0, red: 0 },
+    hncUsed: { green: false, red: false },
     medicalActive: null,
     startedAt: entry.finishedAt,
     periodStarts: entry.periodStarts ?? {},
+    choices: entry.choices ?? [],
+    pendingReason: null,
   };
   bout.periodStarts = filledPeriodStarts(bout);
   const replayed = replayBoutActions(bout, bout.actions);
@@ -1595,8 +2205,57 @@ function bookFromCorrectedBout(original: BookEntry, bout: Bout): BookEntry | nul
     })),
     actions: bout.actions,
     periodStarts: { ...bout.periodStarts },
+    choices: [...(bout.choices ?? [])],
   };
   if (bout.result.fallTimeMs != null) next.fallTimeMs = bout.result.fallTimeMs;
   else if (bout.result.winType !== "fall") delete next.fallTimeMs;
+  if (bout.result.endTimeMs != null) next.endTimeMs = bout.result.endTimeMs;
+  else delete next.endTimeMs;
+  if (bout.result.rideOut) next.rideOut = true;
+  else delete next.rideOut;
   return next;
+}
+
+export function normalizeBookEntry(entry: BookEntry): BookEntry {
+  const remappedPeriods = entry.ruleset === "nfhs"
+    ? entry.periods.map((period) =>
+        period.id === "ro1"
+          ? { ...period, id: "tb1-1", short: "TB1" }
+          : period.id === "ro2"
+            ? { ...period, id: "tb1-2", short: "TB2" }
+            : period,
+      )
+    : entry.periods;
+  const remappedActions = (entry.ruleset === "nfhs"
+    ? entry.actions.map((action) =>
+        action.periodId === "ro1" || action.periodId === "ro2"
+          ? { ...action, periodId: action.periodId === "ro1" ? "tb1-1" : "tb1-2" }
+          : action,
+      )
+    : entry.actions
+  ).map(readableAction);
+  const next: BookEntry = {
+    ...entry,
+    periods: remappedPeriods.map((period) => ({
+      ...period,
+      green: readablePeriodNotation(period.green),
+      red: readablePeriodNotation(period.red),
+    })),
+    actions: remappedActions,
+    choices: entry.choices ?? choicesFromActions(remappedActions),
+  };
+  return next;
+}
+
+function readablePeriodNotation(notation: string | undefined): string {
+  if (!notation) return "";
+  return notation
+    .split(/\s+/)
+    .map((token) => {
+      const circled = token.startsWith("(") && token.endsWith(")");
+      const inner = circled ? token.slice(1, -1) : token;
+      const readable = readableNotation(inner);
+      return circled ? `(${readable})` : readable;
+    })
+    .join(" ");
 }

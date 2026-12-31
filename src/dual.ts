@@ -2,6 +2,13 @@ import type { BookEntry, Bout, Ruleset } from "./rules.ts";
 import { WEIGHTS } from "./rules.ts";
 import { teamTotals, type TeamScoreEntry } from "./teamscore.ts";
 
+export interface RefereeVerification {
+  name: string;
+  verified: boolean;
+  signature?: string;
+  verifiedAt?: string;
+}
+
 export interface SavedMatch {
   id: string;
   finishedAt: string;
@@ -10,6 +17,7 @@ export interface SavedMatch {
   teamScore: TeamScoreEntry[];
   teamTotals: [number, number];
   book: BookEntry[];
+  referee?: RefereeVerification;
 }
 
 export interface DualSession {
@@ -62,6 +70,7 @@ export function buildSavedMatch(input: {
   teamScore: TeamScoreEntry[];
   finishedAt?: string;
   id?: string;
+  referee?: RefereeVerification;
 }): SavedMatch {
   const book = cloneBook(input.book);
   const teamScore = cloneTeamScore(input.teamScore);
@@ -73,6 +82,7 @@ export function buildSavedMatch(input: {
     teamScore,
     teamTotals: teamTotals(teamScore),
     book,
+    ...(input.referee ? { referee: { ...input.referee } } : {}),
   };
 }
 
@@ -90,6 +100,7 @@ export function finishDual(
     teamScore: TeamScoreEntry[];
     finishedAt?: string;
     id?: string;
+    referee?: RefereeVerification;
   },
 ): { matches: SavedMatch[]; match: SavedMatch; session: DualSession } {
   const match = buildSavedMatch(input);
@@ -129,6 +140,22 @@ export function normalizeSavedMatches(raw: unknown): SavedMatch[] {
       teamScore,
       teamTotals: totals,
       book,
+      ...(row.referee && typeof row.referee === "object"
+        ? {
+            referee: {
+              name: String((row.referee as RefereeVerification).name ?? ""),
+              verified: !!(row.referee as RefereeVerification).verified,
+              signature:
+                typeof (row.referee as RefereeVerification).signature === "string"
+                  ? (row.referee as RefereeVerification).signature
+                  : undefined,
+              verifiedAt:
+                typeof (row.referee as RefereeVerification).verifiedAt === "string"
+                  ? (row.referee as RefereeVerification).verifiedAt
+                  : undefined,
+            },
+          }
+        : {}),
     });
   }
   return matches;

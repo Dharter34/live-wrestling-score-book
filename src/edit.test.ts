@@ -65,7 +65,7 @@ describe("scoring table corrections", () => {
     const corrected = reviseBoutAction(match, nearFallId, { type: "nearfall", points: 3 });
     assert.ok(corrected);
     assert.deepEqual(scores(corrected), { green: 6, red: 0 });
-    assert.equal(periodNotation(corrected, "green", "p1"), "T3 N3");
+    assert.equal(periodNotation(corrected, "green", "p1"), "(T3) N3");
     assert.equal(corrected.position, "green");
   });
 
@@ -78,7 +78,7 @@ describe("scoring table corrections", () => {
     assert.deepEqual(scores(corrected), { green: 0, red: 3 });
     assert.equal(corrected.position, "red");
     assert.equal(periodNotation(corrected, "green", "p1"), "");
-    assert.equal(periodNotation(corrected, "red", "p1"), "T3");
+    assert.equal(periodNotation(corrected, "red", "p1"), "(T3)");
   });
 
   it("refuses a correction that would be illegal for the position at that moment", () => {
@@ -114,13 +114,13 @@ describe("scoring table corrections", () => {
     match = finishBout(match, "green", "decision", 2_200);
     const entry = toBookEntry(match);
     assert.equal(entry.greenScore, 5);
-    assert.equal(entry.periods[0]?.green, "T3 N2");
+    assert.equal(entry.periods[0]?.green, "(T3) N2");
     const nearFallId = entry.actions[1]!.id;
     const corrected = reviseBookAction(entry, nearFallId, { type: "nearfall", points: 3 });
     assert.ok(corrected);
     assert.equal(corrected.greenScore, 6);
     assert.equal(corrected.redScore, 0);
-    assert.equal(corrected.periods[0]?.green, "T3 N3");
+    assert.equal(corrected.periods[0]?.green, "(T3) N3");
     assert.equal(corrected.winType, "decision");
   });
 
