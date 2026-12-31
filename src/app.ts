@@ -95,6 +95,11 @@ import {
   type TeamIndex,
   type TeamScoreEntry,
 } from "./teamscore.ts";
+import {
+  TAP_PAUSE_MS,
+  applyKeyboardScore,
+  isTypingTarget,
+} from "./keyboard.ts";
 
 type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting";
 
@@ -122,6 +127,7 @@ interface SetupDraft {
 
 const PENALTIES: Array<{ type: PenaltyType; label: string }> = [
   { type: "technical", label: "Technical violation" },
+  { type: "locked", label: "Locked hands · opponent 1 pt on 1st/2nd" },
   { type: "illegal", label: "Illegal hold" },
   { type: "roughness", label: "Unnecessary roughness" },
   { type: "unsportsmanlike", label: "Unsportsmanlike" },
@@ -146,6 +152,8 @@ export function mount(root: HTMLElement): void {
   let choiceDeferred = false;
   /** Wrestler designated to have period-2 choice (before any defer); period 3 goes to the other. */
   let period2DesignatedChooser: Side | null = null;
+  let pendingTaps: { side: Side; count: number } | null = null;
+  let tapTimer = 0;
   let raf = 0;
 
   if (bout?.status === "live") view = "live";
@@ -181,6 +189,7 @@ export function mount(root: HTMLElement): void {
     bout = null;
     undo = [];
     sheet = null;
+    clearPendingTaps();
     choiceChooser = null;
     choiceDeferred = false;
     period2DesignatedChooser = null;
@@ -193,6 +202,56 @@ export function mount(root: HTMLElement): void {
     saveCurrent(bout && bout.status === "live" ? bout : null);
     saveBook(book);
     saveTeamScore(teamScore);
+  };
+
+  const clearPendingTaps = () => {
+    if (tapTimer) {
+      window.clearTimeout(tapTimer);
+      tapTimer = 0;
+    }
+    pendingTaps = null;
+  };
+
+  const flushPendingTaps = (rerender = true) => {
+    if (tapTimer) {
+      window.clearTimeout(tapTimer);
+      tapTimer = 0;
+    }
+    const pending = pendingTaps;
+    pendingTaps = null;
+    if (!pending) return;
+    if (!bout || bout.status !== "live" || view !== "live") {
+      if (rerender) render();
+      return;
+    }
+    const live = syncBout(bout, now());
+    const next = applyKeyboardScore(live, pending.side, pending.count, now());
+    if (next.actions.length > live.actions.length) {
+      commit(next);
+      return;
+    }
+    if (rerender) render();
+  };
+
+  const scheduleTapScore = () => {
+    if (tapTimer) window.clearTimeout(tapTimer);
+    tapTimer = window.setTimeout(() => {
+      tapTimer = 0;
+      flushPendingTaps();
+    }, TAP_PAUSE_MS);
+  };
+
+  const handleScoreTap = (side: Side) => {
+    if (pendingTaps && pendingTaps.side !== side) flushPendingTaps(false);
+    const count = pendingTaps?.side === side ? pendingTaps.count + 1 : 1;
+    pendingTaps = { side, count };
+    scheduleTapScore();
+    render();
+  };
+
+  const pendingTapHtml = (side: Side) => {
+    if (!pendingTaps || pendingTaps.side !== side) return "";
+    return `<div class="tap-pending ${side}" data-tap-pending="${side}" aria-live="polite">${pendingTaps.count}</div>`;
   };
 
   const syncTeamScore = () => {
@@ -868,12 +927,18 @@ export function mount(root: HTMLElement): void {
       </div>
       ${teamScoreStripHtml()}
       <div class="scores">
-        <div class="score green-text">${total.green}</div>
+        <div class="score-wrap">
+          <div class="score green-text">${total.green}</div>
+          ${pendingTapHtml("green")}
+        </div>
         <div class="clockbox">
           <div class="clock ${live.remainingMs <= 10_000 ? "low" : ""}" data-clock>${formatClock(live.remainingMs)}</div>
           <div class="period-label">${esc(period.label)}</div>
         </div>
-        <div class="score red red-text">${total.red}</div>
+        <div class="score-wrap red">
+          <div class="score red red-text">${total.red}</div>
+          ${pendingTapHtml("red")}
+        </div>
       </div>
     `;
 
@@ -897,6 +962,8 @@ export function mount(root: HTMLElement): void {
     const clockRow = document.createElement("div");
     clockRow.className = "clock-adjust-row";
     const adjust = (deltaMs: number) => {
+      if (!bout) return;
+      flushPendingTaps(false);
       if (!bout) return;
       commit(adjustPeriodClock(bout, deltaMs, now()));
     };
@@ -925,11 +992,15 @@ export function mount(root: HTMLElement): void {
 
     const controls = document.createElement("div");
     controls.className = "controls";
-    controls.append(button(live.running ? "Pause" : "Start", "primary", () => {
+    const runClock = button(live.running ? "Pause" : "Start", "primary", () => {
       if (!bout) return;
       commit(setRunning(bout, !bout.running, now()), false);
-    }));
+    });
+    runClock.dataset.runClock = "true";
+    controls.append(runClock);
     controls.append(button("End period", "", () => {
+      if (!bout) return;
+      flushPendingTaps(false);
       if (!bout) return;
       const synced = syncBout(bout, now());
       if (synced.remainingMs > 0 && !window.confirm("End this period before the clock reaches zero?")) return;
@@ -953,6 +1024,7 @@ export function mount(root: HTMLElement): void {
     pos.className = "pos";
     if (periodChoiceSheetAvailable(period)) {
       pos.append(button("Wrestler's choice", "", () => {
+        flushPendingTaps(false);
         openChoiceSheet();
         render();
       }));
@@ -964,24 +1036,31 @@ export function mount(root: HTMLElement): void {
 
     wrap.append(renderSheetTable(live));
     wrap.append(button("Match actions", "block", () => {
+      flushPendingTaps(false);
       sheet = { kind: "end" };
       render();
     }));
 
     wrap.querySelector("[data-home]")?.addEventListener("click", () => {
+      flushPendingTaps(false);
       view = "home";
       sheet = null;
       persist();
       render();
     });
     wrap.querySelector("[data-team-score-strip]")?.addEventListener("click", () => {
+      flushPendingTaps(false);
       view = "home";
       sheet = null;
       persist();
       render();
     });
-    wrap.querySelector("[data-setup-back]")?.addEventListener("click", () => returnLiveToSetup());
+    wrap.querySelector("[data-setup-back]")?.addEventListener("click", () => {
+      flushPendingTaps(false);
+      returnLiveToSetup();
+    });
     wrap.querySelector("[data-undo]")?.addEventListener("click", () => {
+      clearPendingTaps();
       const previous = undo.pop();
       if (!previous) return;
       bout = previous;
@@ -1052,6 +1131,8 @@ export function mount(root: HTMLElement): void {
   const posButton = (label: string, position: Position, current: Position) => {
     return button(label, "", () => {
       if (!bout) return;
+      flushPendingTaps(false);
+      if (!bout) return;
       commit(setPosition(syncBout(bout, now()), position), false);
     }, current === position);
   };
@@ -1069,20 +1150,38 @@ export function mount(root: HTMLElement): void {
       if (enabled) btn.addEventListener("click", onClick);
       pad.append(btn);
     };
-    add("Takedown", "3", () => bout && commit(scoreMove(bout, side, "takedown", now())), canScoreMove(live.position, side, "takedown"));
-    add("Escape", "1", () => bout && commit(scoreMove(bout, side, "escape", now())), canScoreMove(live.position, side, "escape"));
-    add("Reversal", "2", () => bout && commit(scoreMove(bout, side, "reversal", now())), canScoreMove(live.position, side, "reversal"));
+    add("Takedown", "3", () => {
+      flushPendingTaps(false);
+      if (bout) commit(scoreMove(bout, side, "takedown", now()));
+    }, canScoreMove(live.position, side, "takedown"));
+    add("Escape", "1", () => {
+      flushPendingTaps(false);
+      if (bout) commit(scoreMove(bout, side, "escape", now()));
+    }, canScoreMove(live.position, side, "escape"));
+    add("Reversal", "2", () => {
+      flushPendingTaps(false);
+      if (bout) commit(scoreMove(bout, side, "reversal", now()));
+    }, canScoreMove(live.position, side, "reversal"));
     add("Near fall", "2 · 3 · 4", () => {
+      flushPendingTaps(false);
       sheet = { kind: "near", side };
       render();
     }, canScoreNearFall(live.position, side));
-    add("Stalling", stallHint(live, side), () => bout && commit(scoreStalling(bout, side, now())));
+    add("Stalling", stallHint(live, side), () => {
+      flushPendingTaps(false);
+      if (bout) commit(scoreStalling(bout, side, now()));
+    });
     add("Penalty", "chart", () => {
+      flushPendingTaps(false);
       sheet = { kind: "penalty", side };
       render();
     });
-    add("Caution", cautionHint(live, side), () => bout && commit(scoreCaution(bout, side, now())));
+    add("Caution", cautionHint(live, side), () => {
+      flushPendingTaps(false);
+      if (bout) commit(scoreCaution(bout, side, now()));
+    });
     add("Pin", "fall", () => {
+      flushPendingTaps(false);
       if (!bout) return;
       if (!window.confirm(`Award the fall to ${sideName(bout, side)}?`)) return;
       commit(recordPin(bout, side, now()));
@@ -1217,11 +1316,13 @@ export function mount(root: HTMLElement): void {
     } else if (sheet?.kind === "penalty") {
       panel.innerHTML = `<h2>Penalty · ${esc(sideName(live, sheet.side))}</h2>`;
       for (const penalty of PENALTIES) {
-        panel.append(button(penalty.label, "block", () => {
+        const choice = button(penalty.label, "block", () => {
           const side = sheet?.kind === "penalty" ? sheet.side : null;
           sheet = null;
           if (side && bout) commit(scorePenalty(bout, side, penalty.type, now()));
-        }));
+        });
+        choice.dataset.penalty = penalty.type;
+        panel.append(choice);
       }
     } else if (sheet?.kind === "choice") {
       const period = currentPeriod(live);
@@ -1232,6 +1333,8 @@ export function mount(root: HTMLElement): void {
         (period.id === "p2" || period.id === "p3" || period.kind === "tiebreak");
 
       const start = (position: Position) => {
+        if (!bout) return;
+        flushPendingTaps(false);
         if (!bout) return;
         sheet = null;
         choiceChooser = null;
@@ -1465,6 +1568,26 @@ export function mount(root: HTMLElement): void {
   persist();
   render();
   raf = window.requestAnimationFrame(tick);
+  window.addEventListener("keydown", (event) => {
+    if (view !== "live" || !bout || bout.status !== "live") return;
+    if (isTypingTarget(event.target)) return;
+
+    if (event.code === "Space" || event.key === " ") {
+      event.preventDefault();
+      if (event.repeat) return;
+      const live = syncBout(bout, now());
+      if (sheet && !live.running) return;
+      commit(setRunning(live, !live.running, now()), false);
+      return;
+    }
+
+    const side: Side | null =
+      event.key === "ArrowLeft" ? "green" : event.key === "ArrowRight" ? "red" : null;
+    if (!side) return;
+    event.preventDefault();
+    if (event.repeat || sheet) return;
+    handleScoreTap(side);
+  });
   window.addEventListener("beforeunload", () => {
     if (bout?.status === "live") {
       bout = syncBout(bout, now());
