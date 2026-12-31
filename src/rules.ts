@@ -6,6 +6,11 @@ export type MedicalKind = "injury" | "blood";
 export const INJURY_LIMIT_MS = 90_000;
 /** NFHS blood time; also used for college bouts (labeled in the UI — NCAA book rules here do not define a separate blood cap). */
 export const BLOOD_LIMIT_MS = 300_000;
+/**
+ * Period-clock corrections may add time up to this far past the period length.
+ * Remaining time still cannot go below zero.
+ */
+export const CLOCK_CORRECT_MARGIN_MS = 30_000;
 
 export interface ActiveMedicalClock {
   side: Side;
@@ -248,7 +253,7 @@ export function currentPeriod(bout: Bout): PeriodSpec {
 export function boutHasMaterialProgress(bout: Bout): boolean {
   const period = currentPeriod(bout);
   if (bout.periodIndex > 0) return true;
-  if (bout.remainingMs < period.durationMs) return true;
+  if (bout.remainingMs !== period.durationMs) return true;
   if (bout.actions.length > 0) return true;
   if (bout.ridingGreenMs > 0 || bout.ridingRedMs > 0) return true;
   if (bout.injuryRemainingMs.green < INJURY_LIMIT_MS || bout.injuryRemainingMs.red < INJURY_LIMIT_MS) {
@@ -361,6 +366,27 @@ function afterPoints(bout: Bout, scorer: Side): void {
   }
 }
 
+export function periodClockCapMs(bout: Bout): number {
+  return currentPeriod(bout).durationMs + CLOCK_CORRECT_MARGIN_MS;
+}
+
+/** Pause (if needed), then add or subtract period time. Injury and blood clocks are left alone. */
+export function adjustPeriodClock(bout: Bout, deltaMs: number, now: number): Bout {
+  const next = syncBout(cloneBout(bout), now);
+  if (next.status !== "live") return next;
+  next.running = false;
+  next.anchorAt = null;
+  const cap = periodClockCapMs(next);
+  next.remainingMs = Math.min(cap, Math.max(0, next.remainingMs + deltaMs));
+  if (next.remainingMs === 0) {
+    if (next.pending == null) next.pending = "period";
+  } else if (next.pending === "period") {
+    next.pending = null;
+    next.pendingSide = null;
+  }
+  return next;
+}
+
 export function setRunning(bout: Bout, running: boolean, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live" || next.remainingMs === 0) {
@@ -413,6 +439,46 @@ export function setPosition(bout: Bout, position: Position): Bout {
   return next;
 }
 
+export function controlSide(position: Position): Side | null {
+  return position === "neutral" ? null : position;
+}
+
+export function controlLabel(position: Position): string {
+  if (position === "green") return "Green in control";
+  if (position === "red") return "Red in control";
+  return "Neutral";
+}
+
+export function canScoreMove(
+  position: Position,
+  side: Side,
+  kind: "takedown" | "escape" | "reversal",
+): boolean {
+  if (kind === "takedown") return position === "neutral";
+  return position !== "neutral" && position !== side;
+}
+
+export function canScoreNearFall(position: Position, side: Side): boolean {
+  return position === side;
+}
+
+export function canAwardPin(position: Position, side: Side): boolean {
+  return position === side;
+}
+
+export function cornerLabel(side: Side): string {
+  return side === "green" ? "Green" : "Red";
+}
+
+export function positionChoiceLabel(kind: "top" | "down", side: Side): string {
+  return `${cornerLabel(side)} takes ${kind}`;
+}
+
+/** Period-start position after a corner takes top or takes down (bottom). */
+export function positionFromChoice(kind: "top" | "down", side: Side): Position {
+  return kind === "top" ? side : otherSide(side);
+}
+
 function award(
   bout: Bout,
   actor: Side,
@@ -444,6 +510,7 @@ export function scoreMove(
 ): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
+  if (!canScoreMove(next.position, side, kind)) return next;
   const points = kind === "takedown" ? 3 : kind === "reversal" ? 2 : 1;
   const notation = kind === "takedown" ? "T3" : kind === "reversal" ? "R2" : "E1";
   const label = kind === "takedown" ? "Takedown" : kind === "reversal" ? "Reversal" : "Escape";
@@ -459,6 +526,7 @@ export function scoreMove(
 export function scoreNearFall(bout: Bout, side: Side, points: 2 | 3 | 4, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
+  if (!canScoreNearFall(next.position, side)) return next;
   if (points === 4 && next.ruleset !== "ncaa") return next;
   award(next, side, side, "nearfall", points, `N${points}`, `Near fall ${points}`);
   next.position = side;
@@ -585,6 +653,7 @@ export function finishBout(bout: Bout, winner: Side, winType: WinType, now: numb
 export function recordPin(bout: Bout, winner: Side, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
+  if (!canAwardPin(next.position, winner)) return next;
   award(next, winner, null, "pin", 0, "F", "Fall");
   return finishBout(next, winner, "fall", now);
 }

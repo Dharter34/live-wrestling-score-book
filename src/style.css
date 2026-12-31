@@ -58,6 +58,8 @@ button {
 .topbar-live .topbar-meta { flex: 1 1 auto; text-align: center; font-size: 14px; }
 .choice-heading { margin: 8px 0 12px; font-size: 18px; }
 .sheet .btn.block { min-height: var(--tap); }
+.sheet .choice-green { border-color: #166534; color: #bbf7d0; }
+.sheet .choice-red { border-color: #991b1b; color: #fecaca; }
 .topbar h1, .hero h1 { margin: 0; font-size: 28px; letter-spacing: 0.04em; text-transform: uppercase; }
 .muted { color: var(--muted); }
 .kicker { color: var(--amber); font-size: 13px; letter-spacing: 0.16em; text-transform: uppercase; margin: 0 0 4px; }
@@ -151,6 +153,50 @@ button {
 .clock.low { color: var(--amber); }
 .period-label { color: var(--muted); text-transform: uppercase; letter-spacing: 0.12em; font-size: 12px; }
 
+.control-banner {
+  display: grid;
+  gap: 2px;
+  text-align: center;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 2px solid var(--line);
+  background: var(--panel);
+}
+.control-banner .kicker { margin: 0; }
+.control-banner strong {
+  font-size: 28px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.1;
+}
+.control-banner.neutral strong { color: var(--amber); }
+.control-banner.green {
+  border-color: #166534;
+  background: #0d1f14;
+}
+.control-banner.green strong { color: var(--green); }
+.control-banner.red {
+  border-color: #991b1b;
+  background: #220d0d;
+}
+.control-banner.red strong { color: var(--red); }
+
+.clock-adjust {
+  display: grid;
+  gap: 8px;
+}
+.clock-adjust .kicker { margin: 0; }
+.clock-adjust-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+.clock-adjust-btn {
+  min-height: var(--tap);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
 .controls {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -176,6 +222,10 @@ button {
 .pad.green button { background: #0d1f14; border-color: #166534; color: #bbf7d0; }
 .pad.red button { background: #220d0d; border-color: #991b1b; color: #fecaca; }
 .pad button small { display: block; font-size: 12px; opacity: 0.8; font-weight: 700; }
+.pad button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
 
 .pos {
   display: grid;

@@ -1,7 +1,12 @@
 import {
   WEIGHTS,
+  adjustPeriodClock,
   boutHasMaterialProgress,
+  canAwardPin,
+  canScoreMove,
+  canScoreNearFall,
   confirmPending,
+  controlLabel,
   createBout,
   currentPeriod,
   dismissPending,
@@ -14,6 +19,8 @@ import {
   nearFallChoices,
   otherSide,
   periodNotation,
+  positionChoiceLabel,
+  positionFromChoice,
   recordPin,
   ridingAdvantage,
   rulesetLabel,
@@ -846,6 +853,42 @@ export function mount(root: HTMLElement): void {
       </div>
     `;
 
+    const control = document.createElement("div");
+    control.className = `control-banner ${live.position === "neutral" ? "neutral" : live.position}`;
+    control.dataset.control = live.position;
+    control.innerHTML = `
+      <span class="kicker">Control</span>
+      <strong>${esc(controlLabel(live.position))}</strong>
+      <span class="muted">${
+        live.position === "neutral"
+          ? "Neither wrestler is in control"
+          : `${live.position === "green" ? "Green" : "Red"} is on top`
+      }</span>
+    `;
+    wrap.append(control);
+
+    const clockAdjust = document.createElement("div");
+    clockAdjust.className = "clock-adjust";
+    clockAdjust.innerHTML = `<p class="kicker">Correct clock</p>`;
+    const clockRow = document.createElement("div");
+    clockRow.className = "clock-adjust-row";
+    const adjust = (deltaMs: number) => {
+      if (!bout) return;
+      commit(adjustPeriodClock(bout, deltaMs, now()));
+    };
+    for (const [label, delta] of [
+      ["−5s", -5_000],
+      ["−1s", -1_000],
+      ["+1s", 1_000],
+      ["+5s", 5_000],
+    ] as const) {
+      const btn = button(label, "clock-adjust-btn", () => adjust(delta));
+      btn.dataset.clockAdjust = String(delta);
+      clockRow.append(btn);
+    }
+    clockAdjust.append(clockRow);
+    wrap.append(clockAdjust);
+
     if (live.ruleset === "ncaa") {
       const riding = document.createElement("div");
       riding.className = "riding";
@@ -986,20 +1029,23 @@ export function mount(root: HTMLElement): void {
   const renderPad = (live: Bout, side: Side) => {
     const pad = document.createElement("div");
     pad.className = `pad ${side}`;
-    const add = (label: string, points: string, onClick: () => void) => {
+    const add = (label: string, points: string, onClick: () => void, enabled = true) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.innerHTML = `${label}<small>${points}</small>`;
-      btn.addEventListener("click", onClick);
+      btn.dataset.action = label.toLowerCase().replace(/\s+/g, "-");
+      btn.dataset.side = side;
+      btn.disabled = !enabled;
+      if (enabled) btn.addEventListener("click", onClick);
       pad.append(btn);
     };
-    add("Takedown", "3", () => bout && commit(scoreMove(bout, side, "takedown", now())));
-    add("Escape", "1", () => bout && commit(scoreMove(bout, side, "escape", now())));
-    add("Reversal", "2", () => bout && commit(scoreMove(bout, side, "reversal", now())));
+    add("Takedown", "3", () => bout && commit(scoreMove(bout, side, "takedown", now())), canScoreMove(live.position, side, "takedown"));
+    add("Escape", "1", () => bout && commit(scoreMove(bout, side, "escape", now())), canScoreMove(live.position, side, "escape"));
+    add("Reversal", "2", () => bout && commit(scoreMove(bout, side, "reversal", now())), canScoreMove(live.position, side, "reversal"));
     add("Near fall", live.ruleset === "ncaa" ? "2 · 3 · 4" : "2 · 3", () => {
       sheet = { kind: "near", side };
       render();
-    });
+    }, canScoreNearFall(live.position, side));
     add("Stalling", stallHint(live, side), () => bout && commit(scoreStalling(bout, side, now())));
     add("Penalty", "chart", () => {
       sheet = { kind: "penalty", side };
@@ -1010,7 +1056,7 @@ export function mount(root: HTMLElement): void {
       if (!bout) return;
       if (!window.confirm(`Award the fall to ${sideName(bout, side)}?`)) return;
       commit(recordPin(bout, side, now()));
-    });
+    }, canAwardPin(live.position, side));
     return pad;
   };
 
@@ -1153,29 +1199,39 @@ export function mount(root: HTMLElement): void {
         choiceDeferred = false;
         commit(setPosition(syncBout(bout, now()), position), false);
       };
+      const startChoice = (kind: "top" | "down", side: Side) => {
+        start(positionFromChoice(kind, side));
+      };
+      const appendPositionChoices = (includeDown: boolean) => {
+        panel.append(button(positionChoiceLabel("top", "green"), "block choice-green", () => startChoice("top", "green")));
+        panel.append(button(positionChoiceLabel("top", "red"), "block choice-red", () => startChoice("top", "red")));
+        if (includeDown) {
+          panel.append(button(positionChoiceLabel("down", "green"), "block choice-green", () => startChoice("down", "green")));
+          panel.append(button(positionChoiceLabel("down", "red"), "block choice-red", () => startChoice("down", "red")));
+        }
+      };
 
       panel.innerHTML = `<h2>${esc(period.label)}</h2>`;
 
       if (period.kind === "ultimate") {
         panel.innerHTML += `<p class="muted">The offensive wrestler starts on top. If nobody scores, that wrestler wins by riding the period out.</p>`;
-        panel.append(button(`${live.green.name} on top`, "block", () => start("green")));
-        panel.append(button(`${live.red.name} on top`, "block", () => start("red")));
+        appendPositionChoices(false);
       } else if (needsChooserPick) {
-        panel.innerHTML += `<p class="muted">Tap the wrestler who has the choice for this period.</p>`;
+        panel.innerHTML += `<p class="muted">Tap the corner that has the choice for this period.</p>`;
         const pickChooser = (side: Side) => {
           choiceChooser = side;
           if (period.id === "p2") period2DesignatedChooser = side;
           render();
         };
-        panel.append(button(live.green.name, "block", () => pickChooser("green")));
-        panel.append(button(live.red.name, "block", () => pickChooser("red")));
+        panel.append(button("Green", "block choice-green", () => pickChooser("green")));
+        panel.append(button("Red", "block choice-red", () => pickChooser("red")));
       } else {
         const chooser = choiceChooser ?? "green";
-        panel.innerHTML += `<p class="choice-heading"><strong class="${chooser}-text">${esc(sideName(live, chooser))}</strong> has the choice</p>`;
+        panel.innerHTML += `<p class="choice-heading"><strong class="${chooser}-text">${chooser === "green" ? "Green" : "Red"}</strong> has the choice</p>`;
         if (choiceDeferred) {
           const deferredNote = document.createElement("p");
           deferredNote.className = "muted";
-          deferredNote.textContent = `${sideName(live, chooser)} chooses after the defer.`;
+          deferredNote.textContent = `${chooser === "green" ? "Green" : "Red"} chooses after the defer.`;
           panel.append(deferredNote);
         }
         if (allowsDefer && !choiceDeferred && choiceChooser) {
@@ -1187,8 +1243,7 @@ export function mount(root: HTMLElement): void {
           }));
         }
         if (allowsNeutral) panel.append(button("Neutral", "block", () => start("neutral")));
-        panel.append(button(`${live.green.name} on top`, "block", () => start("green")));
-        panel.append(button(`${live.red.name} on top`, "block", () => start("red")));
+        appendPositionChoices(true);
       }
     } else if (sheet?.kind === "end") {
       panel.innerHTML = `<h2>End match</h2>`;
