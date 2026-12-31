@@ -153,6 +153,7 @@ import {
   applyKeyboardScore,
   isTypingTarget,
 } from "./keyboard.ts";
+import { readBoutLayout } from "./layout.ts";
 
 type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting" | "saved" | "nextDual" | "weights";
 
@@ -455,11 +456,25 @@ export function mount(root: HTMLElement): void {
     raf = window.requestAnimationFrame(tick);
   };
 
+  window.addEventListener("resize", () => {
+    if (view !== "live") return;
+    const next = readBoutLayout(window);
+    const shell = root.querySelector(".live-shell");
+    if (!(shell instanceof HTMLElement) || shell.dataset.boutLayout !== next) render();
+  });
+
   const render = () => {
     if (bout?.status === "live") bout = syncBout(bout, now());
     root.innerHTML = "";
     const shell = document.createElement("div");
-    shell.className = "shell";
+    shell.className = view === "live" ? "shell live-shell" : "shell";
+    if (view === "live") {
+      const layout = readBoutLayout(window);
+      shell.dataset.boutLayout = layout;
+      document.documentElement.dataset.boutLayout = layout;
+    } else {
+      delete document.documentElement.dataset.boutLayout;
+    }
     if (view === "home") shell.append(renderHome());
     else if (view === "setup") shell.append(renderSetup());
     else if (view === "live" && bout) shell.append(renderLive(bout));
@@ -1699,6 +1714,8 @@ export function mount(root: HTMLElement): void {
     const period = currentPeriod(live);
     const wrap = document.createElement("div");
     wrap.className = "board";
+    wrap.dataset.liveBoard = "true";
+    wrap.dataset.liveTab = liveTab;
     wrap.innerHTML = `
       <header class="topbar topbar-live">
         <button type="button" class="btn ghost" data-home>Book</button>
@@ -1728,6 +1745,11 @@ export function mount(root: HTMLElement): void {
       </div>
     `;
 
+    const stage = document.createElement("div");
+    stage.className = "live-stage";
+    const center = document.createElement("div");
+    center.className = "live-center";
+
     const control = document.createElement("div");
     control.className = `control-banner ${live.position === "neutral" ? "neutral" : live.position}`;
     control.dataset.control = live.position;
@@ -1740,7 +1762,7 @@ export function mount(root: HTMLElement): void {
           : `${live.position === "green" ? "Green" : "Red"} is on top`
       }</span>
     `;
-    wrap.append(control);
+    center.append(control);
 
     const clockAdjust = document.createElement("div");
     clockAdjust.className = "clock-adjust";
@@ -1764,17 +1786,17 @@ export function mount(root: HTMLElement): void {
       clockRow.append(btn);
     }
     clockAdjust.append(clockRow);
-    wrap.append(clockAdjust);
+    center.append(clockAdjust);
 
     if (live.ruleset === "ncaa") {
       const riding = document.createElement("div");
       riding.className = "riding";
       riding.dataset.riding = "true";
       riding.textContent = ridingText(live);
-      wrap.append(riding);
+      center.append(riding);
     }
 
-    if (live.pending) wrap.append(renderBanner(live));
+    if (live.pending) center.append(renderBanner(live));
 
     const controls = document.createElement("div");
     controls.className = "controls";
@@ -1797,19 +1819,14 @@ export function mount(root: HTMLElement): void {
         render();
       }
     }));
-    wrap.append(controls);
-    wrap.append(renderMedicalPanel(live));
-    wrap.append(renderLiveTabs());
+    center.append(controls);
+    center.append(renderMedicalPanel(live));
+    center.append(renderLiveTabs());
 
     if (liveTab === "cautions") {
-      wrap.append(renderCautionsPanel(live));
+      stage.append(center);
+      stage.append(renderCautionsPanel(live));
     } else {
-      const pads = document.createElement("div");
-      pads.className = "pads";
-      pads.append(renderPad(live, "green"));
-      pads.append(renderPad(live, "red"));
-      wrap.append(pads);
-
       const pos = document.createElement("div");
       pos.className = "pos";
       if (periodChoiceSheetAvailable(period)) {
@@ -1822,19 +1839,36 @@ export function mount(root: HTMLElement): void {
       pos.append(posButton("Neutral", "neutral", live.position));
       pos.append(posButton("Green top", "green", live.position));
       pos.append(posButton("Red top", "red", live.position));
-      wrap.append(pos);
+      center.append(pos);
+
+      const pads = document.createElement("div");
+      pads.className = "pads";
+      pads.append(renderPad(live, "green"));
+      pads.append(renderPad(live, "red"));
+      stage.append(center);
+      stage.append(pads);
     }
 
-    wrap.append(renderSheetTable(live));
-    wrap.append(boutLogCard({
+    wrap.append(stage);
+
+    const support = document.createElement("div");
+    support.className = "live-support";
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "live-table";
+    tableWrap.append(renderSheetTable(live));
+    support.append(tableWrap);
+    support.append(boutLogCard({
       ...toPreviewEntry(live),
     }));
-    wrap.append(renderCoachPanel(live));
-    wrap.append(button("Match actions", "block", () => {
+    support.append(renderCoachPanel(live));
+    const matchActions = button("Match actions", "block", () => {
       flushPendingTaps(false);
       sheet = { kind: "end" };
       render();
-    }));
+    });
+    matchActions.dataset.matchActions = "true";
+    support.append(matchActions);
+    wrap.append(support);
 
     wrap.querySelector("[data-home]")?.addEventListener("click", () => {
       flushPendingTaps(false);

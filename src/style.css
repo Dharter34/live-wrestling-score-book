@@ -734,3 +734,524 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; padding: 4
   .pads { gap: 16px; }
   .roster-row { grid-template-columns: 1fr auto; align-items: center; }
 }
+
+.live-stage,
+.live-support,
+.live-table {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.live-center {
+  display: contents;
+}
+
+.live-table {
+  overflow-x: auto;
+}
+
+/* Phone: clock, score, and scoring pads stay near the top for mat-side use. */
+.live-shell[data-bout-layout="phone"] .live-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.live-shell[data-bout-layout="phone"] .control-banner { order: 1; }
+.live-shell[data-bout-layout="phone"] .banner { order: 2; }
+.live-shell[data-bout-layout="phone"] .controls { order: 3; }
+.live-shell[data-bout-layout="phone"] .live-tabs { order: 4; }
+.live-shell[data-bout-layout="phone"] .pads,
+.live-shell[data-bout-layout="phone"] .cautions { order: 5; }
+.live-shell[data-bout-layout="phone"] .pos { order: 6; }
+.live-shell[data-bout-layout="phone"] .clock-adjust { order: 7; }
+.live-shell[data-bout-layout="phone"] .riding { order: 8; }
+.live-shell[data-bout-layout="phone"] .medical { order: 9; }
+
+.live-shell[data-bout-layout="phone"] .topbar-live {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.live-shell[data-bout-layout="phone"] .topbar-live .btn {
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.live-shell[data-bout-layout="phone"] .topbar-meta {
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="phone"] .pad button,
+.live-shell[data-bout-layout="phone"] .live-stage .btn,
+.live-shell[data-bout-layout="phone"] .live-support .btn,
+.live-shell[data-bout-layout="phone"] .clock-adjust-btn,
+.live-shell[data-bout-layout="phone"] .cautions-btn {
+  min-height: 56px;
+}
+
+/* Tablet: use the extra width, keep comfortable taps, avoid a cramped phone stack. */
+.live-shell[data-bout-layout="tablet"] {
+  width: min(1040px, 100%);
+  padding: 14px 18px calc(20px + env(safe-area-inset-bottom));
+}
+
+.live-shell[data-bout-layout="tablet"] .board {
+  gap: 12px;
+}
+
+.live-shell[data-bout-layout="tablet"] .score { font-size: 84px; }
+.live-shell[data-bout-layout="tablet"] .clock { font-size: 50px; }
+.live-shell[data-bout-layout="tablet"] .side-name strong { font-size: 26px; }
+.live-shell[data-bout-layout="tablet"] .control-banner strong { font-size: 30px; }
+
+.live-shell[data-bout-layout="tablet"] .live-stage,
+.live-shell[data-bout-layout="tablet"] .live-support {
+  gap: 12px;
+}
+
+.live-shell[data-bout-layout="tablet"] .pads {
+  gap: 14px;
+}
+
+.live-shell[data-bout-layout="tablet"] .pad {
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.live-shell[data-bout-layout="tablet"] .pad button {
+  min-height: 64px;
+  font-size: 17px;
+}
+
+.live-shell[data-bout-layout="tablet"] .medical-grid,
+.live-shell[data-bout-layout="tablet"] .cautions-grid,
+.live-shell[data-bout-layout="tablet"] .coach-grid {
+  grid-template-columns: 1fr 1fr;
+}
+
+.live-shell[data-bout-layout="tablet"] .live-support {
+  grid-template-columns: 1.15fr 0.85fr;
+  align-items: start;
+}
+
+.live-shell[data-bout-layout="tablet"] .live-table {
+  grid-column: 1 / -1;
+}
+
+.live-shell[data-bout-layout="tablet"] .coach-panel {
+  grid-column: 1;
+}
+
+.live-shell[data-bout-layout="tablet"] .btn[data-match-actions] {
+  grid-column: 2;
+  align-self: start;
+  min-height: 64px;
+}
+
+.live-shell[data-bout-layout="tablet"] .bout-log {
+  grid-column: 2;
+}
+
+.live-shell[data-bout-layout="tablet"] .btn,
+.live-shell[data-bout-layout="tablet"] .clock-adjust-btn,
+.live-shell[data-bout-layout="tablet"] .medical-btn {
+  min-height: 52px;
+}
+
+.live-shell[data-bout-layout="tablet"] .pos {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  order: 2;
+}
+
+.live-shell[data-bout-layout="tablet"] .pads,
+.live-shell[data-bout-layout="tablet"] .cautions {
+  order: 1;
+}
+
+/* Laptop: fit the scoring screen in the viewport and use the full width. */
+html[data-bout-layout="laptop"],
+html[data-bout-layout="laptop"] body {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+html[data-bout-layout="laptop"] #app {
+  height: 100dvh;
+  min-height: 0;
+}
+
+.live-shell[data-bout-layout="laptop"] {
+  width: 100%;
+  height: 100dvh;
+  padding: 6px 10px 8px;
+  overflow: hidden;
+}
+
+.live-shell[data-bout-layout="laptop"] .board {
+  height: 100%;
+  min-height: 0;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.live-shell[data-bout-layout="laptop"] .topbar {
+  margin-bottom: 0;
+  gap: 6px;
+}
+
+.live-shell[data-bout-layout="laptop"] .topbar .btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+
+.live-shell[data-bout-layout="laptop"] .topbar-meta {
+  font-size: 13px;
+}
+
+.live-shell[data-bout-layout="laptop"] .side-name strong {
+  font-size: 18px;
+}
+
+.live-shell[data-bout-layout="laptop"] .side-name span {
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] .team-score-strip {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.live-shell[data-bout-layout="laptop"] .scores {
+  gap: 10px;
+}
+
+.live-shell[data-bout-layout="laptop"] .score {
+  font-size: 48px;
+}
+
+.live-shell[data-bout-layout="laptop"] .clockbox {
+  min-width: 120px;
+  padding: 4px 10px 6px;
+  border-radius: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] .clock {
+  font-size: 32px;
+}
+
+.live-shell[data-bout-layout="laptop"] .period-label {
+  font-size: 11px;
+}
+
+.live-shell[data-bout-layout="laptop"] .tap-pending {
+  min-width: 28px;
+  min-height: 28px;
+  font-size: 16px;
+}
+
+.live-shell[data-bout-layout="laptop"] .live-stage {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.15fr) minmax(220px, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 6px 8px;
+  align-content: stretch;
+}
+
+.live-shell[data-bout-layout="laptop"] .pads {
+  display: contents;
+}
+
+.live-shell[data-bout-layout="laptop"] .pad.green {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.live-shell[data-bout-layout="laptop"] .pad.red {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.live-shell[data-bout-layout="laptop"] .live-center {
+  display: grid;
+  grid-column: 2;
+  grid-row: 1;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+}
+
+.live-shell[data-bout-layout="laptop"] .board[data-live-tab="cautions"] .live-stage {
+  grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr);
+}
+
+.live-shell[data-bout-layout="laptop"] .board[data-live-tab="cautions"] .live-center {
+  grid-column: 2;
+}
+
+.live-shell[data-bout-layout="laptop"] .board[data-live-tab="cautions"] .cautions {
+  grid-column: 1;
+  grid-row: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.live-shell[data-bout-layout="laptop"] .pad {
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  align-content: stretch;
+  height: 100%;
+}
+
+.live-shell[data-bout-layout="laptop"] .pad button {
+  min-height: 36px;
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 4px 6px;
+}
+
+.live-shell[data-bout-layout="laptop"] .pad button small {
+  font-size: 11px;
+}
+
+.live-shell[data-bout-layout="laptop"] .control-banner {
+  padding: 4px 8px;
+  border-radius: 10px;
+  gap: 0;
+}
+
+.live-shell[data-bout-layout="laptop"] .control-banner .kicker,
+.live-shell[data-bout-layout="laptop"] .control-banner .muted {
+  font-size: 11px;
+}
+
+.live-shell[data-bout-layout="laptop"] .control-banner strong {
+  font-size: 18px;
+}
+
+.live-shell[data-bout-layout="laptop"] .clock-adjust {
+  gap: 4px;
+}
+
+.live-shell[data-bout-layout="laptop"] .clock-adjust .kicker {
+  font-size: 11px;
+}
+
+.live-shell[data-bout-layout="laptop"] .clock-adjust-row {
+  gap: 4px;
+}
+
+.live-shell[data-bout-layout="laptop"] .clock-adjust-btn,
+.live-shell[data-bout-layout="laptop"] .controls .btn,
+.live-shell[data-bout-layout="laptop"] .live-tab,
+.live-shell[data-bout-layout="laptop"] .pos .btn {
+  min-height: 32px;
+  font-size: 13px;
+  border-radius: 8px;
+  padding: 0 8px;
+}
+
+.live-shell[data-bout-layout="laptop"] .controls,
+.live-shell[data-bout-layout="laptop"] .live-tabs,
+.live-shell[data-bout-layout="laptop"] .pos {
+  gap: 4px;
+}
+
+.live-shell[data-bout-layout="laptop"] .pos {
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+}
+
+.live-shell[data-bout-layout="laptop"] .medical {
+  padding: 6px;
+  border-radius: 10px;
+  gap: 4px;
+}
+
+.live-shell[data-bout-layout="laptop"] .medical .kicker {
+  margin: 0;
+  font-size: 11px;
+}
+
+.live-shell[data-bout-layout="laptop"] .medical-grid {
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.live-shell[data-bout-layout="laptop"] .medical-side {
+  padding: 4px 6px;
+  gap: 3px;
+  border-radius: 8px;
+}
+
+.live-shell[data-bout-layout="laptop"] .medical-name {
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] .medical-times {
+  font-size: 11px;
+  gap: 1px;
+}
+
+.live-shell[data-bout-layout="laptop"] .medical-actions {
+  gap: 3px;
+}
+
+.live-shell[data-bout-layout="laptop"] .medical-btn {
+  min-height: 28px;
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 7px;
+}
+
+.live-shell[data-bout-layout="laptop"] .medical-active {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] .banner {
+  padding: 6px 8px;
+  gap: 4px;
+  border-radius: 10px;
+}
+
+.live-shell[data-bout-layout="laptop"] .banner strong {
+  font-size: 13px;
+}
+
+.live-shell[data-bout-layout="laptop"] .banner .btn {
+  min-height: 32px;
+}
+
+.live-shell[data-bout-layout="laptop"] .riding {
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] .cautions {
+  padding: 8px;
+  gap: 6px;
+  border-radius: 10px;
+  min-height: 0;
+}
+
+.live-shell[data-bout-layout="laptop"] .cautions-grid {
+  grid-template-columns: 1fr 1fr;
+}
+
+.live-shell[data-bout-layout="laptop"] .cautions-btn {
+  min-height: 40px;
+}
+
+.live-shell[data-bout-layout="laptop"] .live-support {
+  grid-template-columns: minmax(280px, 1.35fr) minmax(180px, 0.9fr) minmax(260px, 1.1fr) auto;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.live-shell[data-bout-layout="laptop"] .live-table,
+.live-shell[data-bout-layout="laptop"] .bout-log,
+.live-shell[data-bout-layout="laptop"] .coach-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.live-shell[data-bout-layout="laptop"] .live-table {
+  overflow: auto;
+}
+
+.live-shell[data-bout-layout="laptop"] table {
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] th,
+.live-shell[data-bout-layout="laptop"] td {
+  padding: 2px 3px;
+}
+
+.live-shell[data-bout-layout="laptop"] .note-cell {
+  min-height: 26px;
+  padding: 3px 4px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] .bout-log .kicker,
+.live-shell[data-bout-layout="laptop"] .coach-panel .kicker {
+  margin: 0;
+  font-size: 11px;
+}
+
+.live-shell[data-bout-layout="laptop"] .bout-log .muted,
+.live-shell[data-bout-layout="laptop"] .bout-log .log-sequence {
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] .coach-panel {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
+
+.live-shell[data-bout-layout="laptop"] .coach-panel > p.muted {
+  display: none;
+}
+
+.live-shell[data-bout-layout="laptop"] .coach-grid {
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.live-shell[data-bout-layout="laptop"] .coach-side {
+  padding: 4px;
+  gap: 3px;
+  border-radius: 8px;
+}
+
+.live-shell[data-bout-layout="laptop"] .coach-side .btn {
+  min-height: 26px;
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 7px;
+}
+
+.live-shell[data-bout-layout="laptop"] .coach-side .medical-name {
+  font-size: 12px;
+}
+
+.live-shell[data-bout-layout="laptop"] .btn[data-match-actions] {
+  min-height: 100%;
+  min-width: 108px;
+  padding: 8px;
+  border-radius: 10px;
+  white-space: normal;
+}
+
+.live-shell[data-bout-layout="laptop"] .card {
+  padding: 8px;
+}
+
+/* Short laptop windows keep the laptop layout; allow page scroll so scoring stays reachable. */
+@media (max-height: 699px) {
+  html[data-bout-layout="laptop"],
+  html[data-bout-layout="laptop"] body,
+  html[data-bout-layout="laptop"] #app,
+  .live-shell[data-bout-layout="laptop"] {
+    height: auto;
+    min-height: 100dvh;
+    overflow: auto;
+  }
+
+  .live-shell[data-bout-layout="laptop"] .board {
+    height: auto;
+  }
+}
