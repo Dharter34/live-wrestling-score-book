@@ -350,6 +350,7 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; padding: 4
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
 }
 .note-cell:hover,
 .note-cell:focus-visible {

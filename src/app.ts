@@ -33,6 +33,7 @@ import {
   nearFallChoices,
   otherSide,
   periodNotation,
+  readableNotation,
   positionChoiceLabel,
   recordPin,
   reviseBookAction,
@@ -2128,7 +2129,7 @@ export function mount(root: HTMLElement): void {
     const tokens = actions
       .filter((action) => action.periodId === periodId && action.actor === side && action.notation)
       .map((action) => {
-        const mark = esc(action.notation);
+        const mark = esc(readableNotation(action.notation));
         return circled.has(action.id) ? `<span class="first-points" data-first-points="true">${mark}</span>` : mark;
       });
     return tokens.join(" ") || "—";

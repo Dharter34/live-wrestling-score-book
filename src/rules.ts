@@ -206,9 +206,26 @@ function penaltyNotation(type: PenaltyType, outcome: number | "dq", ruleset: Rul
 }
 
 export function choiceMark(selected: Exclude<ChoiceSelection, "defer">): string {
-  if (selected === "top") return "s";
-  if (selected === "bottom") return "t";
-  return "=";
+  if (selected === "top") return "Top";
+  if (selected === "bottom") return "Down";
+  return "Neutral";
+}
+
+/** Phone score tables must not show a bare s/t/=, which reads like stalling. */
+export function readableNotation(notation: string): string {
+  if (notation === "s") return "Top";
+  if (notation === "t") return "Down";
+  if (notation === "=") return "Neutral";
+  if (notation === "IT s") return "IT Top";
+  if (notation === "IT t") return "IT Down";
+  if (notation === "IT =") return "IT Neutral";
+  return notation;
+}
+
+export function readableAction(action: ScoreAction): ScoreAction {
+  if (action.kind !== "choice") return action;
+  const notation = readableNotation(action.notation);
+  return notation === action.notation ? action : { ...action, notation };
 }
 
 export function choiceWording(
@@ -323,6 +340,7 @@ export function normalizeBout(raw: Bout): Bout {
     choices: remapped.choices ?? choicesFromActions(remapped.actions ?? []),
     pendingReason: remapped.pendingReason ?? null,
   };
+  next.actions = (next.actions ?? []).map(readableAction);
   next.periodStarts = filledPeriodStarts(next);
   return next;
 }
@@ -547,7 +565,10 @@ export function periodNotation(bout: Bout, side: Side, periodId: string): string
   const circled = firstPointActionIds(bout.actions);
   return bout.actions
     .filter((action) => action.periodId === periodId && action.actor === side && action.notation)
-    .map((action) => (circled.has(action.id) ? `(${action.notation})` : action.notation))
+    .map((action) => {
+      const notation = readableNotation(action.notation);
+      return circled.has(action.id) ? `(${notation})` : notation;
+    })
     .join(" ");
 }
 
@@ -556,7 +577,8 @@ export function chronologicalSequence(actions: ScoreAction[]): string {
   return actions
     .filter((action) => action.notation)
     .map((action) => {
-      const mark = circled.has(action.id) ? `(${action.notation})` : action.notation;
+      const notation = readableNotation(action.notation);
+      const mark = circled.has(action.id) ? `(${notation})` : notation;
       const who = action.actor === "green" ? "G" : "R";
       return `${who}:${mark}`;
     })
@@ -2204,18 +2226,36 @@ export function normalizeBookEntry(entry: BookEntry): BookEntry {
             : period,
       )
     : entry.periods;
-  const remappedActions = entry.ruleset === "nfhs"
+  const remappedActions = (entry.ruleset === "nfhs"
     ? entry.actions.map((action) =>
         action.periodId === "ro1" || action.periodId === "ro2"
           ? { ...action, periodId: action.periodId === "ro1" ? "tb1-1" : "tb1-2" }
           : action,
       )
-    : entry.actions;
+    : entry.actions
+  ).map(readableAction);
   const next: BookEntry = {
     ...entry,
-    periods: remappedPeriods,
+    periods: remappedPeriods.map((period) => ({
+      ...period,
+      green: readablePeriodNotation(period.green),
+      red: readablePeriodNotation(period.red),
+    })),
     actions: remappedActions,
     choices: entry.choices ?? choicesFromActions(remappedActions),
   };
   return next;
+}
+
+function readablePeriodNotation(notation: string | undefined): string {
+  if (!notation) return "";
+  return notation
+    .split(/\s+/)
+    .map((token) => {
+      const circled = token.startsWith("(") && token.endsWith(")");
+      const inner = circled ? token.slice(1, -1) : token;
+      const readable = readableNotation(inner);
+      return circled ? `(${readable})` : readable;
+    })
+    .join(" ");
 }

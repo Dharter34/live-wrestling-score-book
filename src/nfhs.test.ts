@@ -7,6 +7,7 @@ import {
   createBout,
   deleteBoutAction,
   endPeriod,
+  firstPointActionIds,
   firstRegulationScore,
   finishBout,
   normalizeBout,
@@ -105,7 +106,13 @@ describe("NFHS scorebook", () => {
     assert.match(match.choices[0]?.wording ?? "", /Red takes top/);
     assert.equal(match.position, "red");
     assert.equal(match.actions.some((action) => action.notation === "Defer"), true);
-    assert.equal(match.actions.some((action) => action.notation === "s"), true);
+    assert.equal(match.actions.some((action) => action.notation === "Top"), true);
+    assert.equal(match.actions.some((action) => action.notation === "s"), false);
+    const choice = match.actions.find((action) => action.notation === "Top");
+    assert.equal(choice?.points, 0);
+    assert.equal(firstPointActionIds(match.actions).has(choice!.id), false);
+    assert.equal(periodNotation(match, "red", "p2"), "Top");
+    assert.match(match.choices[0]?.wording ?? "", /Green defers · Red takes top/);
   });
 
   it("records TV, P, UCM, and FMC marks and keeps locked hands on the 1/1/2/DQ chart", () => {
@@ -145,7 +152,7 @@ describe("NFHS scorebook", () => {
     assert.equal(match.pendingSide, "red");
     match = recordInjuryChoice(match, "red", "top", 12_100);
     assert.equal(match.position, "red");
-    assert.equal(match.actions.some((action) => action.notation.startsWith("IT") && action.detail === "top"), true);
+    assert.equal(match.actions.some((action) => action.notation === "IT Top" && action.detail === "top"), true);
     match = startMedicalClock(match, "green", "injury", 13_000);
     assert.equal(match.pending, "default");
     assert.equal(match.pendingSide, "red");
