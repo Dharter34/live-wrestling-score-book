@@ -7,8 +7,11 @@ import {
   canScoreNearFall,
   confirmPending,
   controlLabel,
+  actionsForCell,
   createBout,
   currentPeriod,
+  deleteBookAction,
+  deleteBoutAction,
   dismissPending,
   endPeriod,
   finishBout,
@@ -22,6 +25,8 @@ import {
   positionChoiceLabel,
   positionFromChoice,
   recordPin,
+  reviseBookAction,
+  reviseBoutAction,
   ridingAdvantage,
   rulesetLabel,
   scoreCaution,
@@ -36,13 +41,15 @@ import {
   stopMedicalClock,
   syncBout,
   toBookEntry,
-  type MedicalKind,
+  type ActionRevision,
   type BookEntry,
   type Bout,
+  type MedicalKind,
   type PenaltyType,
   type PeriodSpec,
   type Position,
   type Ruleset,
+  type ScoreAction,
   type Side,
   type WinType,
 } from "./rules.ts";
@@ -90,6 +97,7 @@ import {
   parseDeductionPoints,
   reconcileTeamScore,
   removeBoutTeamPoints,
+  replaceBoutTeamPoints,
   removeTeamScoreEntry,
   teamTotals,
   type TeamIndex,
@@ -109,6 +117,7 @@ type Sheet =
   | { kind: "end" }
   | { kind: "choice" }
   | { kind: "forfeit" }
+  | { kind: "cell"; source: "live" | "detail"; side: Side; periodId: string }
   | null;
 
 interface SetupDraft {
@@ -143,6 +152,7 @@ export function mount(root: HTMLElement): void {
   let detailId: string | null = null;
   let sheet: Sheet = null;
   let undo: Bout[] = [];
+  let detailUndo: Array<{ book: BookEntry[]; teamScore: TeamScoreEntry[] }> = [];
   let draft: SetupDraft = emptyDraft(loadRuleset());
   let rosterEditId: string | null = null;
   let rosterForm = { name: "", weight: "", teamIndex: 0 as 0 | 1 };
@@ -270,6 +280,7 @@ export function mount(root: HTMLElement): void {
       detailId = entry.id;
       view = "detail";
       undo = [];
+      detailUndo = [];
     }
     persist();
     render();
@@ -323,7 +334,8 @@ export function mount(root: HTMLElement): void {
     else if (view === "roster") shell.append(renderRoster());
     else if (view === "scouting") shell.append(renderScouting());
     root.append(shell);
-    if (sheet && bout) root.append(renderSheet(bout));
+    if (sheet?.kind === "cell") root.append(renderCellSheet());
+    else if (sheet && bout) root.append(renderSheet(bout));
   };
 
   const renderHome = () => {
@@ -554,6 +566,8 @@ export function mount(root: HTMLElement): void {
     item.addEventListener("click", () => {
       detailId = entry.id;
       view = "detail";
+      sheet = null;
+      detailUndo = [];
       render();
     });
     return item;
@@ -1221,17 +1235,79 @@ export function mount(root: HTMLElement): void {
     return banner;
   };
 
-  const renderSheetTable = (live: Bout) => {
+  const notationCell = (
+    source: "live" | "detail",
+    side: Side,
+    periodId: string,
+    notation: string,
+  ) => {
+    const cell = document.createElement("td");
+    cell.className = "note";
+    const tap = document.createElement("button");
+    tap.type = "button";
+    tap.className = "note-cell";
+    tap.dataset.scoreCell = "true";
+    tap.dataset.side = side;
+    tap.dataset.period = periodId;
+    tap.textContent = notation || "—";
+    tap.setAttribute("aria-label", `Edit ${side} ${periodId} scoring`);
+    tap.addEventListener("click", () => {
+      if (source === "live") flushPendingTaps(false);
+      sheet = { kind: "cell", source, side, periodId };
+      render();
+    });
+    cell.append(tap);
+    return cell;
+  };
+
+  const renderScoreTable = (
+    source: "live" | "detail",
+    names: { green: string; red: string },
+    periods: Array<{ id: string; short: string; green?: string; red?: string }>,
+    totals: { green: number; red: number },
+    live?: Bout,
+  ) => {
     const table = document.createElement("table");
-    const periods = live.periods;
-    table.innerHTML = `
-      <thead><tr><th>Wrestler</th>${periods.map((period) => `<th>${esc(period.short)}</th>`).join("")}<th>Pts</th></tr></thead>
-      <tbody>
-        <tr><td class="green-text">${esc(live.green.name)}</td>${periods.map((period) => `<td class="note">${esc(periodNotation(live, "green", period.id) || "—")}</td>`).join("")}<td>${scores(live).green}</td></tr>
-        <tr><td class="red-text">${esc(live.red.name)}</td>${periods.map((period) => `<td class="note">${esc(periodNotation(live, "red", period.id) || "—")}</td>`).join("")}<td>${scores(live).red}</td></tr>
-      </tbody>
-    `;
+    table.dataset.scoreTable = source;
+    const head = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    headRow.innerHTML = `<th>Wrestler</th>${periods.map((period) => `<th>${esc(period.short)}</th>`).join("")}<th>Pts</th>`;
+    head.append(headRow);
+    table.append(head);
+    const body = document.createElement("tbody");
+    for (const side of ["green", "red"] as const) {
+      const row = document.createElement("tr");
+      const name = document.createElement("td");
+      name.className = `${side}-text`;
+      name.textContent = names[side];
+      row.append(name);
+      for (const period of periods) {
+        const notation =
+          live != null
+            ? periodNotation(live, side, period.id)
+            : side === "green"
+              ? period.green ?? ""
+              : period.red ?? "";
+        row.append(notationCell(source, side, period.id, notation));
+      }
+      const pts = document.createElement("td");
+      pts.textContent = String(totals[side]);
+      pts.dataset.scoreTotal = side;
+      row.append(pts);
+      body.append(row);
+    }
+    table.append(body);
     return table;
+  };
+
+  const renderSheetTable = (live: Bout) => {
+    return renderScoreTable(
+      "live",
+      { green: live.green.name, red: live.red.name },
+      live.periods,
+      scores(live),
+      live,
+    );
   };
 
   const renderDetail = () => {
@@ -1250,7 +1326,7 @@ export function mount(root: HTMLElement): void {
       <header class="topbar">
         <button type="button" class="btn ghost" data-home>Book</button>
         <span class="muted">${esc(entry.weight)} · ${esc(rulesetLabel(entry.ruleset))}</span>
-        <span></span>
+        <button type="button" class="btn ghost" data-detail-undo ${detailUndo.length ? "" : "disabled"}>Undo</button>
       </header>
       <section class="hero">
         <p class="kicker">${esc(entry.resultLabel)}</p>
@@ -1267,28 +1343,182 @@ export function mount(root: HTMLElement): void {
       wrap.append(awarded);
     }
     wrap.append(renderTeamScoreStrip());
-    const table = document.createElement("table");
-    table.innerHTML = `
-      <thead><tr><th>Wrestler</th>${entry.periods.map((period) => `<th>${esc(period.short)}</th>`).join("")}<th>Pts</th></tr></thead>
-      <tbody>
-        <tr><td class="green-text">${esc(entry.green.name)}</td>${entry.periods.map((period) => `<td class="note">${esc(period.green || "—")}</td>`).join("")}<td>${entry.greenScore}</td></tr>
-        <tr><td class="red-text">${esc(entry.red.name)}</td>${entry.periods.map((period) => `<td class="note">${esc(period.red || "—")}</td>`).join("")}<td>${entry.redScore}</td></tr>
-      </tbody>
-    `;
-    wrap.append(table);
+    wrap.append(
+      renderScoreTable(
+        "detail",
+        { green: entry.green.name, red: entry.red.name },
+        entry.periods,
+        { green: entry.greenScore, red: entry.redScore },
+      ),
+    );
     wrap.append(button("Delete from book", "danger block", () => {
       if (!window.confirm("Delete this bout from the session scorebook?")) return;
       book = book.filter((item) => item.id !== entry.id);
       teamScore = removeBoutTeamPoints(teamScore, entry.id);
       persist();
       view = "home";
+      sheet = null;
+      detailUndo = [];
       render();
     }));
     wrap.querySelector("[data-home]")?.addEventListener("click", () => {
       view = "home";
+      sheet = null;
+      render();
+    });
+    wrap.querySelector("[data-detail-undo]")?.addEventListener("click", () => {
+      const previous = detailUndo.pop();
+      if (!previous) return;
+      book = previous.book;
+      teamScore = previous.teamScore;
+      persist();
       render();
     });
     return wrap;
+  };
+
+  const cellContext = () => {
+    const open = sheet;
+    if (open?.kind !== "cell") return null;
+    if (open.source === "live") {
+      if (!bout || bout.status !== "live") return null;
+      return {
+        source: "live" as const,
+        side: open.side,
+        periodId: open.periodId,
+        names: { green: bout.green.name, red: bout.red.name },
+        periodLabel: bout.periods.find((period) => period.id === open.periodId)?.label ?? open.periodId,
+        actions: actionsForCell(bout.actions, open.side, open.periodId),
+      };
+    }
+    const entry = book.find((item) => item.id === detailId) ?? book[0];
+    if (!entry) return null;
+    return {
+      source: "detail" as const,
+      side: open.side,
+      periodId: open.periodId,
+      names: { green: entry.green.name, red: entry.red.name },
+      periodLabel: entry.periods.find((period) => period.id === open.periodId)?.short ?? open.periodId,
+      actions: actionsForCell(entry.actions, open.side, open.periodId),
+      entry,
+    };
+  };
+
+  const applyLiveCorrection = (next: Bout | null) => {
+    if (!bout) return;
+    if (!next) {
+      window.alert("That correction is not legal for the position at that moment. The score is unchanged.");
+      return;
+    }
+    sheet = null;
+    commit(next);
+  };
+
+  const applyDetailCorrection = (entry: BookEntry, next: BookEntry | null) => {
+    if (!next) {
+      window.alert("That correction is not legal for the position at that moment. The score is unchanged.");
+      return;
+    }
+    detailUndo.push({
+      book: structuredClone(book),
+      teamScore: structuredClone(teamScore),
+    });
+    book = book.map((item) => (item.id === entry.id ? next : item));
+    roster = loadRoster();
+    teamScore = replaceBoutTeamPoints(teamScore, next, roster.teamNames);
+    sheet = null;
+    persist();
+    render();
+  };
+
+  const correctCellAction = (actionId: string, revision?: ActionRevision) => {
+    const context = cellContext();
+    if (!context) return;
+    if (context.source === "live") {
+      if (!bout) return;
+      const next = revision
+        ? reviseBoutAction(syncBout(bout, now()), actionId, revision)
+        : deleteBoutAction(syncBout(bout, now()), actionId);
+      applyLiveCorrection(next);
+      return;
+    }
+    const next = revision
+      ? reviseBookAction(context.entry, actionId, revision)
+      : deleteBookAction(context.entry, actionId);
+    applyDetailCorrection(context.entry, next);
+  };
+
+  const renderCellSheet = () => {
+    const back = document.createElement("div");
+    back.className = "sheet-back";
+    const panel = document.createElement("div");
+    panel.className = "sheet";
+    panel.dataset.cellSheet = "true";
+    const close = () => {
+      sheet = null;
+      render();
+    };
+    back.addEventListener("click", (event) => {
+      if (event.target === back) close();
+    });
+    const context = cellContext();
+    if (!context) {
+      panel.innerHTML = `<h2>Scoring</h2><p class="muted">That scoring cell is no longer available.</p>`;
+      panel.append(button("Close", "ghost block", close));
+      back.append(panel);
+      return back;
+    }
+    const wrestler = context.names[context.side];
+    panel.innerHTML = `<h2>${esc(context.periodLabel)} · ${esc(wrestler)}</h2>`;
+    if (context.actions.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No scoring actions in this cell.";
+      panel.append(empty);
+    }
+    for (const action of context.actions) {
+      panel.append(renderCellAction(action, context.side, context.names));
+    }
+    panel.append(button("Close", "ghost block", close));
+    back.append(panel);
+    return back;
+  };
+
+  const renderCellAction = (
+    action: ScoreAction,
+    side: Side,
+    names: { green: string; red: string },
+  ) => {
+    const card = document.createElement("div");
+    card.className = "cell-action";
+    card.dataset.actionId = action.id;
+    const title = document.createElement("p");
+    title.innerHTML = `<strong>${esc(action.label)}</strong> <span class="muted">${esc(action.notation)}${action.points ? ` · ${action.points}` : ""}</span>`;
+    card.append(title);
+    if (action.kind === "nearfall") {
+      const row = document.createElement("div");
+      row.className = "cell-action-row";
+      for (const points of [2, 3, 4] as const) {
+        const choice = button(`Near fall ${points}`, points === action.points ? "primary" : "", () => {
+          correctCellAction(action.id, { type: "nearfall", points });
+        });
+        choice.dataset.reviseNearfall = String(points);
+        row.append(choice);
+      }
+      card.append(row);
+    }
+    const other = otherSide(side);
+    const award = button(`Award to ${names[other]}`, "block", () => {
+      correctCellAction(action.id, { type: "actor", actor: other });
+    });
+    award.dataset.reviseActor = other;
+    card.append(award);
+    const remove = button("Delete action", "danger block", () => {
+      correctCellAction(action.id);
+    });
+    remove.dataset.deleteAction = action.id;
+    card.append(remove);
+    return card;
   };
 
   const renderSheet = (live: Bout) => {
