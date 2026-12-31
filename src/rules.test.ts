@@ -10,12 +10,15 @@ import {
   controlLabel,
   createBout,
   currentPeriod,
+  bookResultLabel,
+  elapsedMatchMs,
   endPeriod,
   finishBout,
   periodClockCapMs,
   positionChoiceLabel,
   positionFromChoice,
   recordPin,
+  toBookEntry,
   scoreCaution,
   scoreMove,
   nearFallChoices,
@@ -236,15 +239,62 @@ describe("folkstyle scoring", () => {
     assert.equal(match.result?.greenScore, 1);
   });
 
-  it("sends a tied high school bout to sudden victory", () => {
+  it("sends a tied high school bout to 1:00 sudden victory", () => {
     let match = bout();
     match = endPeriod(match, 2_000);
     match = endPeriod(match, 2_000);
     match = endPeriod(match, 2_000);
     assert.equal(match.status, "live");
     assert.equal(match.periods[match.periodIndex].short, "SV");
+    assert.equal(match.remainingMs, 60_000);
     match = scoreMove(match, "red", "takedown", 3_000);
     assert.equal(match.pending, "sudden");
+  });
+
+  it("uses a 1:00 sudden victory for college", () => {
+    let match = bout("ncaa");
+    match = endPeriod(match, 2_000);
+    match = endPeriod(match, 2_000);
+    match = endPeriod(match, 2_000);
+    assert.equal(match.status, "live");
+    assert.equal(match.periods[match.periodIndex].short, "SV");
+    assert.equal(match.remainingMs, 60_000);
+    assert.equal(match.periods[match.periodIndex].durationMs, 60_000);
+  });
+
+  it("sends a still-tied sudden victory to 30-second ride-outs", () => {
+    let match = bout();
+    match = endPeriod(match, 2_000);
+    match = endPeriod(match, 2_000);
+    match = endPeriod(match, 2_000);
+    match = endPeriod(match, 3_000);
+    assert.equal(match.status, "live");
+    assert.equal(match.periods[match.periodIndex].id, "ro1");
+    assert.equal(match.remainingMs, 30_000);
+    match = setPosition(match, "green");
+    match = endPeriod(match, 4_000);
+    assert.equal(match.status, "live");
+    assert.equal(match.periods[match.periodIndex].id, "ro2");
+    assert.equal(match.remainingMs, 30_000);
+    match = setPosition(match, "red");
+    match = endPeriod(match, 5_000);
+    assert.equal(match.status, "finished");
+    assert.equal(match.result?.winner, "red");
+    assert.equal(match.result?.winType, "decision");
+    assert.equal(match.result?.redScore, 1);
+    assert.equal(match.actions.at(-1)?.kind, "rideout");
+  });
+
+  it("finishes the bout when a ride-out produces a score", () => {
+    let match = bout();
+    match = endPeriod(match, 2_000);
+    match = endPeriod(match, 2_000);
+    match = endPeriod(match, 2_000);
+    match = endPeriod(match, 3_000);
+    match = setPosition(match, "green");
+    match = scoreMove(match, "red", "escape", 3_500);
+    assert.equal(match.pending, "sudden");
+    assert.deepEqual(scores(match), { green: 0, red: 1 });
   });
 
   it("records a fall and keeps the running score", () => {
@@ -253,6 +303,26 @@ describe("folkstyle scoring", () => {
     match = recordPin(match, "green", 2_500);
     assert.equal(match.result?.winType, "fall");
     assert.equal(match.result?.greenScore, 3);
+  });
+
+  it("records elapsed match time when a wrestler wins by fall", () => {
+    let match = bout();
+    match = setRunning(match, true, 0);
+    match = syncClock(match, 14_000);
+    match = setRunning(match, false, 14_000);
+    match = endPeriod(match, 14_000);
+    match = setPosition(match, "green");
+    match = setRunning(match, true, 14_000);
+    match = syncClock(match, 28_000);
+    match = recordPin(match, "green", 28_000);
+    assert.equal(match.result?.winType, "fall");
+    assert.equal(match.result?.fallTimeMs, 134_000);
+    assert.equal(match.result?.label, "Fall 2:14");
+    assert.equal(elapsedMatchMs(match), 134_000);
+    const entry = toBookEntry(match);
+    assert.equal(entry.fallTimeMs, 134_000);
+    assert.equal(bookResultLabel(entry), "Fall 2:14");
+    assert.equal(bookResultLabel({ winType: "fall", resultLabel: "Fall" }), "Fall");
   });
 
   it("classifies a major decision", () => {
@@ -322,11 +392,12 @@ describe("folkstyle scoring", () => {
     assert.deepEqual(scores(match), { green: 0, red: 4 });
   });
 
-  it("awards 1 point to the opponent on a first locked-hands call", () => {
+  it("scores the four locked-hands calls as 1, 1, 2, then DQ", () => {
     let match = bout();
     match = scorePenalty(match, "green", "locked", 2_000);
     assert.deepEqual(scores(match), { green: 0, red: 1 });
-    assert.equal(match.chart.green, 1);
+    assert.equal(match.lockedHands.green, 1);
+    assert.equal(match.chart.green, 0);
     assert.equal(match.actions.at(-1)?.kind, "penalty");
     assert.equal(match.actions.at(-1)?.label, "Locked hands");
     assert.equal(match.actions.at(-1)?.detail, "locked");
@@ -335,13 +406,33 @@ describe("folkstyle scoring", () => {
     match = scorePenalty(match, "green", "locked", 2_100);
     assert.deepEqual(scores(match), { green: 0, red: 2 });
     assert.equal(match.actions.at(-1)?.notation, "LH1");
-    match = scorePenalty(match, "green", "technical", 2_200);
+    match = scorePenalty(match, "green", "locked", 2_200);
     assert.deepEqual(scores(match), { green: 0, red: 4 });
-    assert.equal(match.actions.at(-1)?.notation, "P2");
+    assert.equal(match.actions.at(-1)?.notation, "LH2");
     match = scorePenalty(match, "green", "locked", 2_300);
     assert.equal(match.pending, "dq-chart");
     assert.equal(match.actions.at(-1)?.notation, "DQ");
     assert.equal(match.actions.at(-1)?.label, "Locked hands");
+    assert.equal(match.lockedHands.green, 4);
+  });
+
+  it("does not score locked hands from the other-penalty chart", () => {
+    let match = bout();
+    match = scorePenalty(match, "green", "technical", 2_000);
+    match = scorePenalty(match, "green", "illegal", 2_100);
+    match = scorePenalty(match, "green", "locked", 2_200);
+    assert.deepEqual(scores(match), { green: 0, red: 3 });
+    assert.equal(match.actions.at(-1)?.notation, "LH1");
+    assert.equal(match.chart.green, 2);
+    assert.equal(match.lockedHands.green, 1);
+    match = scorePenalty(match, "red", "locked", 2_300);
+    match = scorePenalty(match, "red", "locked", 2_400);
+    match = scorePenalty(match, "red", "locked", 2_500);
+    match = scorePenalty(match, "red", "locked", 2_600);
+    assert.equal(match.pending, "dq-chart");
+    assert.equal(match.pendingSide, "red");
+    assert.equal(match.chart.red, 0);
+    assert.equal(match.lockedHands.red, 4);
   });
 
   it("detects material progress for back-to-setup warnings", () => {

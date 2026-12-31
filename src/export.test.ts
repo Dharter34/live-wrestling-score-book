@@ -99,4 +99,28 @@ describe("export", () => {
     assert.match(text, /North: 4/);
     assert.match(text, /Major Decision/);
   });
+
+  it("shows fall time in CSV and the printable summary", () => {
+    const fall: BookEntry = {
+      ...sample[0]!,
+      id: "fall-1",
+      winType: "fall",
+      resultLabel: "Fall 2:14",
+      fallTimeMs: 134_000,
+      greenScore: 3,
+      redScore: 0,
+    };
+    const csv = bookToCsv([fall]);
+    const text = bookToPlainText([fall]);
+    assert.match(csv, /Fall 2:14/);
+    assert.match(text, /Fall 2:14/);
+    const older: BookEntry = {
+      ...sample[0]!,
+      id: "old-fall",
+      winType: "fall",
+      resultLabel: "Fall",
+    };
+    assert.match(bookToCsv([older]), /,Fall,/);
+    assert.match(bookToPlainText([older]), /wins · Fall/);
+  });
 });

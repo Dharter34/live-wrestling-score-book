@@ -19,6 +19,7 @@ import {
   formatRiding,
   leader,
   medicalClockLabel,
+  bookResultLabel,
   nearFallChoices,
   otherSide,
   periodNotation,
@@ -136,7 +137,7 @@ interface SetupDraft {
 
 const PENALTIES: Array<{ type: PenaltyType; label: string }> = [
   { type: "technical", label: "Technical violation" },
-  { type: "locked", label: "Locked hands · opponent 1 pt on 1st/2nd" },
+  { type: "locked", label: "Locked hands · 1 pt, 1 pt, 2 pts, then DQ" },
   { type: "illegal", label: "Illegal hold" },
   { type: "roughness", label: "Unnecessary roughness" },
   { type: "unsportsmanlike", label: "Unsportsmanlike" },
@@ -162,6 +163,8 @@ export function mount(root: HTMLElement): void {
   let choiceDeferred = false;
   /** Wrestler designated to have period-2 choice (before any defer); period 3 goes to the other. */
   let period2DesignatedChooser: Side | null = null;
+  /** Wrestler who chose the start of the first ride-out; the other wrestler chooses the second. */
+  let rideout1Chooser: Side | null = null;
   let pendingTaps: { side: Side; count: number } | null = null;
   let tapTimer = 0;
   let raf = 0;
@@ -178,7 +181,9 @@ export function mount(root: HTMLElement): void {
     const period = currentPeriod(bout);
     if (period.id === "p3" && period2DesignatedChooser) {
       choiceChooser = otherSide(period2DesignatedChooser);
-    } else if (period.id === "p2" || period.kind === "tiebreak") {
+    } else if (period.id === "ro2" && rideout1Chooser) {
+      choiceChooser = otherSide(rideout1Chooser);
+    } else if (period.id === "p2" || period.kind === "tiebreak" || period.kind === "rideout") {
       choiceChooser = null;
     } else {
       choiceChooser = null;
@@ -203,6 +208,7 @@ export function mount(root: HTMLElement): void {
     choiceChooser = null;
     choiceDeferred = false;
     period2DesignatedChooser = null;
+    rideout1Chooser = null;
     view = "setup";
     persist();
     render();
@@ -570,7 +576,7 @@ export function mount(root: HTMLElement): void {
     open.innerHTML = `
       <span>
         <b>${esc(entry.weight)} · ${esc(entry.green.name)} vs ${esc(entry.red.name)}</b>
-        <span class="muted">${esc(winner)} wins · ${esc(entry.resultLabel)}</span>
+        <span class="muted">${esc(winner)} wins · <span class="result-label">${esc(bookResultLabel(entry))}</span></span>
         <span class="muted">${entry.greenScore}-${entry.redScore}</span>
       </span>
       <span class="pill">${esc(rulesetLabel(entry.ruleset))}</span>
@@ -1242,7 +1248,12 @@ export function mount(root: HTMLElement): void {
       row.append(button("Continue", "primary", () => {
         if (!bout) return;
         const synced = syncBout(bout, now());
-        if (currentPeriod(synced).kind === "ultimate" && synced.position === "neutral" && !leader(synced)) {
+        const period = currentPeriod(synced);
+        const rideoutDecide =
+          (period.kind === "ultimate" || (period.kind === "rideout" && period.id === "ro2")) &&
+          synced.position === "neutral" &&
+          !leader(synced);
+        if (rideoutDecide) {
           openChoiceSheet();
           render();
           return;
@@ -1356,7 +1367,7 @@ export function mount(root: HTMLElement): void {
         <button type="button" class="btn ghost" data-detail-undo ${detailUndo.length ? "" : "disabled"}>Undo</button>
       </header>
       <section class="hero">
-        <p class="kicker">${esc(entry.resultLabel)}</p>
+        <p class="kicker">${esc(bookResultLabel(entry))}</p>
         <h1>${esc(winner.name)}</h1>
         <div class="result-score"><span class="green-text">${entry.greenScore}</span> – <span class="red-text">${entry.redScore}</span></div>
         <p>${esc(entry.green.name)} (${esc(entry.green.team || "Green")}) vs ${esc(entry.red.name)} (${esc(entry.red.team || "Red")})</p>
@@ -1366,7 +1377,7 @@ export function mount(root: HTMLElement): void {
     if (award) {
       const awarded = document.createElement("p");
       awarded.className = "team-award-note";
-      awarded.textContent = `Team points: ${roster.teamNames[award.teamIndex]} +${award.points} · ${award.resultLabel ?? entry.resultLabel}`;
+      awarded.textContent = `Team points: ${roster.teamNames[award.teamIndex]} +${award.points} · ${award.resultLabel ?? bookResultLabel(entry)}`;
       wrap.append(awarded);
     }
     wrap.append(renderTeamScoreStrip());
@@ -1585,7 +1596,7 @@ export function mount(root: HTMLElement): void {
       const allowsDefer = period.id === "p2" || period.id === "p3" || period.kind === "tiebreak";
       const needsChooserPick =
         choiceChooser == null &&
-        (period.id === "p2" || period.id === "p3" || period.kind === "tiebreak");
+        (period.id === "p2" || period.id === "p3" || period.kind === "tiebreak" || period.kind === "rideout");
 
       const start = (position: Position) => {
         if (!bout) return;
@@ -1613,11 +1624,26 @@ export function mount(root: HTMLElement): void {
       if (period.kind === "ultimate") {
         panel.innerHTML += `<p class="muted">The offensive wrestler starts on top. If nobody scores, that wrestler wins by riding the period out.</p>`;
         appendPositionChoices(false);
+      } else if (period.kind === "rideout" && needsChooserPick) {
+        panel.innerHTML += `<p class="muted">Tap the wrestler who chooses the starting position for this 30-second ride-out.</p>`;
+        const pickChooser = (side: Side) => {
+          choiceChooser = side;
+          if (period.id === "ro1") rideout1Chooser = side;
+          render();
+        };
+        panel.append(button("Green", "block choice-green", () => pickChooser("green")));
+        panel.append(button("Red", "block choice-red", () => pickChooser("red")));
+      } else if (period.kind === "rideout") {
+        const chooser = choiceChooser ?? "green";
+        panel.innerHTML += `<p class="choice-heading"><strong class="${chooser}-text">${chooser === "green" ? "Green" : "Red"}</strong> has the choice</p>`;
+        panel.innerHTML += `<p class="muted">That wrestler chooses top or down for this 30-second ride-out. After the second ride-out, if the score is still tied, the wrestler on top wins by riding out.</p>`;
+        appendPositionChoices(true);
       } else if (needsChooserPick) {
         panel.innerHTML += `<p class="muted">Tap the corner that has the choice for this period.</p>`;
         const pickChooser = (side: Side) => {
           choiceChooser = side;
           if (period.id === "p2") period2DesignatedChooser = side;
+          if (period.id === "ro1") rideout1Chooser = side;
           render();
         };
         panel.append(button("Green", "block choice-green", () => pickChooser("green")));
@@ -1958,11 +1984,24 @@ function pendingText(bout: Bout): string {
   if (bout.pending === "period" && currentPeriod(bout).kind === "ultimate") {
     return "Ultimate tiebreaker ended with no score. Put the offensive wrestler on top, then continue so the ride-out can be awarded.";
   }
+  if (bout.pending === "period" && currentPeriod(bout).kind === "rideout" && currentPeriod(bout).id === "ro2") {
+    return "Second ride-out ended with the score still tied. Put the offensive wrestler on top, then continue so the ride-out can be awarded.";
+  }
   if (bout.pending === "period") return `${currentPeriod(bout).label} is over.`;
   if (bout.pending === "tech" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} has a 15-point lead. Confirm the technical fall when the action is over.`;
-  if (bout.pending === "sudden" && bout.pendingSide) return `Sudden victory: ${sideName(bout, bout.pendingSide)} scored. Confirm the win, or keep wrestling if near fall is still coming.`;
+  if (bout.pending === "sudden" && bout.pendingSide) {
+    if (currentPeriod(bout).kind === "rideout") {
+      return `Ride-out: ${sideName(bout, bout.pendingSide)} scored. Confirm the win, or keep wrestling if near fall is still coming.`;
+    }
+    return `Sudden victory: ${sideName(bout, bout.pendingSide)} scored. Confirm the win, or keep wrestling if near fall is still coming.`;
+  }
   if (bout.pending === "dq-stall" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} has a fifth stalling call.`;
-  if (bout.pending === "dq-chart" && bout.pendingSide) return `${sideName(bout, bout.pendingSide)} reached the fourth penalty-chart offense.`;
+  if (bout.pending === "dq-chart" && bout.pendingSide) {
+    if ((bout.lockedHands?.[bout.pendingSide] ?? 0) >= 4) {
+      return `${sideName(bout, bout.pendingSide)} reached the fourth locked-hands call.`;
+    }
+    return `${sideName(bout, bout.pendingSide)} reached the fourth penalty-chart offense.`;
+  }
   return "";
 }
 
@@ -2026,7 +2065,7 @@ function resultWord(bout: Bout): string {
 }
 
 function periodChoiceSheetAvailable(period: PeriodSpec): boolean {
-  return period.id === "p2" || period.id === "p3" || period.kind === "tiebreak";
+  return period.id === "p2" || period.id === "p3" || period.kind === "tiebreak" || period.kind === "rideout";
 }
 
 function rosterPickIdForWrestler(roster: RosterState, name: string, team: string): string {

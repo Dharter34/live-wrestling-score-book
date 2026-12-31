@@ -310,6 +310,7 @@ button {
 .book-open > span:first-child { min-width: 0; flex: 1; }
 .book-open b { display: block; }
 .book-open .muted { display: block; }
+.book-open .result-label, .hero .kicker { white-space: nowrap; }
 .book-delete {
   flex: none;
   min-height: 44px;
