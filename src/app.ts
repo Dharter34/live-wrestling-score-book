@@ -154,8 +154,14 @@ import {
   isTypingTarget,
 } from "./keyboard.ts";
 import { readBoutLayout } from "./layout.ts";
+import {
+  currentDualTabView,
+  listCompletedDuals,
+  reviewCompletedDual,
+} from "./review.ts";
 
-type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting" | "saved" | "nextDual" | "weights";
+type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting" | "saved" | "completed" | "nextDual" | "weights";
+type ReviewReturnView = "home" | "completed" | "nextDual";
 
 type DeleteTarget = { kind: "current" } | { kind: "saved"; id: string };
 
@@ -209,6 +215,7 @@ export function mount(root: HTMLElement): void {
   let nextDualPending = loadNextDualPending();
   let savedMatchId: string | null = null;
   let detailFromSaved = false;
+  let reviewReturnView: ReviewReturnView = "home";
   let deleteGate: DeleteGate = null;
   let nextDualNames: [string, string] = ["", ""];
   let detailId: string | null = null;
@@ -482,6 +489,7 @@ export function mount(root: HTMLElement): void {
     else if (view === "roster") shell.append(renderRoster());
     else if (view === "scouting") shell.append(renderScouting());
     else if (view === "saved") shell.append(renderSavedMatch());
+    else if (view === "completed") shell.append(renderCompletedDuals());
     else if (view === "nextDual") shell.append(renderNextDual());
     else if (view === "weights") shell.append(renderWeights());
     root.append(shell);
@@ -502,6 +510,7 @@ export function mount(root: HTMLElement): void {
         <p>Live mat-side scoring for high school and college. The current bout and this session's book stay in this browser.</p>
       </header>
     `;
+    wrap.append(renderAppTabs("current"));
     wrap.append(renderDualCard());
     const start = button("New bout", "primary block", () => {
       if (nextDualPending) {
@@ -723,10 +732,7 @@ export function mount(root: HTMLElement): void {
       </span>
     `;
     open.addEventListener("click", () => {
-      savedMatchId = match.id;
-      view = "saved";
-      sheet = null;
-      render();
+      openCompletedDual(match.id, view === "completed" ? "completed" : view === "nextDual" ? "nextDual" : "home");
     });
     const remove = document.createElement("button");
     remove.type = "button";
@@ -750,7 +756,7 @@ export function mount(root: HTMLElement): void {
       <header class="hero">
         <p class="kicker">Next dual</p>
         <h1>New schools</h1>
-        <p>The last dual is saved in the match log. Set the two school names for the next dual. Roster wrestlers stay unless you replace a school name.</p>
+        <p>The last dual is saved. Use Completed duals to review it without starting a new dual. Set the two school names only when you are ready for the next dual. Roster wrestlers stay unless you replace a school name.</p>
       </header>
     `;
     wrap.append(textField("Team 1 school", "team0", nextDualNames[0], "School"));
@@ -760,6 +766,7 @@ export function mount(root: HTMLElement): void {
     go.type = "submit";
     go.textContent = "Start next dual";
     wrap.append(go);
+    wrap.insertBefore(renderAppTabs("current"), wrap.firstChild);
     wrap.addEventListener("submit", (event) => {
       event.preventDefault();
       const data = new FormData(wrap);
@@ -788,21 +795,111 @@ export function mount(root: HTMLElement): void {
 
   const savedMatchById = () => matches.find((item) => item.id === savedMatchId) ?? null;
 
+  const reviewContext = () => ({
+    session: { book, teamScore, current: bout },
+    nextDualPending,
+    rosterTeamNames: loadRoster().teamNames,
+  });
+
+  const applyReviewContext = (opened: ReturnType<typeof reviewCompletedDual>) => {
+    book = opened.session.book;
+    teamScore = opened.session.teamScore;
+    bout = opened.session.current;
+    nextDualPending = opened.nextDualPending;
+  };
+
+  const leaveCompletedReview = () => {
+    savedMatchId = null;
+    detailFromSaved = false;
+    view = reviewReturnView === "completed"
+      ? "completed"
+      : currentDualTabView(nextDualPending);
+    render();
+  };
+
+  const openCompletedDual = (id: string, from: ReviewReturnView) => {
+    roster = loadRoster();
+    const opened = reviewCompletedDual(reviewContext(), matches, id);
+    applyReviewContext(opened);
+    reviewReturnView = from;
+    savedMatchId = opened.match?.id ?? id;
+    detailFromSaved = false;
+    sheet = null;
+    view = "saved";
+    render();
+  };
+
+  const renderAppTabs = (active: "current" | "completed") => {
+    const tabs = document.createElement("div");
+    tabs.className = "app-tabs";
+    tabs.setAttribute("role", "tablist");
+    tabs.dataset.appTabs = "true";
+    const current = button(nextDualPending ? "Next dual" : "Current dual", "app-tab", () => {
+      view = currentDualTabView(nextDualPending);
+      savedMatchId = null;
+      detailFromSaved = false;
+      sheet = null;
+      render();
+    });
+    current.dataset.appTab = "current";
+    current.setAttribute("role", "tab");
+    current.setAttribute("aria-selected", active === "current" ? "true" : "false");
+    const completed = button("Completed duals", "app-tab", () => {
+      view = "completed";
+      savedMatchId = null;
+      detailFromSaved = false;
+      sheet = null;
+      render();
+    });
+    completed.dataset.appTab = "completed";
+    completed.setAttribute("role", "tab");
+    completed.setAttribute("aria-selected", active === "completed" ? "true" : "false");
+    tabs.append(current, completed);
+    return tabs;
+  };
+
+  const renderCompletedDuals = () => {
+    matches = loadSavedMatches();
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    wrap.dataset.completedDuals = "true";
+    wrap.append(renderAppTabs("completed"));
+    const hero = document.createElement("header");
+    hero.className = "hero";
+    hero.innerHTML = `
+      <p class="kicker">Review</p>
+      <h1>Completed duals</h1>
+      <p>Open any finished dual to review bouts, scores, and results. This does not start a new dual or replace the current dual.</p>
+    `;
+    wrap.append(hero);
+    const listed = listCompletedDuals(matches);
+    if (listed.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No completed duals yet. Finish a match to keep it here.";
+      wrap.append(empty);
+      return wrap;
+    }
+    const list = document.createElement("div");
+    list.className = "book";
+    for (const match of listed) list.append(savedMatchButton(match));
+    wrap.append(list);
+    return wrap;
+  };
+
   const renderSavedMatch = () => {
     const match = savedMatchById();
     const wrap = document.createElement("div");
     wrap.className = "stack";
     wrap.dataset.savedMatchView = match?.id ?? "";
+    wrap.append(renderAppTabs("completed"));
     const top = document.createElement("div");
     top.className = "topbar";
     top.append(button("Back", "", () => {
-      view = "home";
-      savedMatchId = null;
-      detailFromSaved = false;
-      render();
+      leaveCompletedReview();
     }));
     const title = document.createElement("strong");
-    title.textContent = "Saved match";
+    title.textContent = "Completed dual review";
     top.append(title);
     top.append(document.createElement("span"));
     wrap.append(top);
@@ -902,7 +999,9 @@ export function mount(root: HTMLElement): void {
     if (savedMatchId === target.id) {
       savedMatchId = null;
       detailFromSaved = false;
-      view = "home";
+      view = reviewReturnView === "completed"
+        ? "completed"
+        : currentDualTabView(nextDualPending);
     }
     persist();
     deleteGate = null;
@@ -2263,7 +2362,7 @@ export function mount(root: HTMLElement): void {
     wrap.className = "stack";
     if (!entry) {
       wrap.append(button("Back to book", "block", () => {
-        view = saved ? "saved" : "home";
+        view = saved ? "saved" : currentDualTabView(nextDualPending);
         render();
       }));
       return wrap;
@@ -2271,7 +2370,7 @@ export function mount(root: HTMLElement): void {
     const winner = entry.winner === "green" ? entry.green : entry.red;
     wrap.innerHTML = `
       <header class="topbar">
-        <button type="button" class="btn ghost" data-home>${saved ? "Match" : "Book"}</button>
+        <button type="button" class="btn ghost" data-home>${saved ? "Review" : "Book"}</button>
         <span class="muted">${esc(entry.weight)} · ${esc(rulesetLabel(entry.ruleset))}</span>
         <button type="button" class="btn ghost" data-detail-undo ${!saved && detailUndo.length ? "" : "disabled"}>Undo</button>
       </header>
