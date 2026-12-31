@@ -9,6 +9,7 @@ import {
   periodNotation,
   reviseBookAction,
   reviseBoutAction,
+  scoreCaution,
   scoreMove,
   scoreNearFall,
   scores,
@@ -121,6 +122,21 @@ describe("scoring table corrections", () => {
     assert.equal(corrected.redScore, 0);
     assert.equal(corrected.periods[0]?.green, "T3 N3");
     assert.equal(corrected.winType, "decision");
+  });
+
+  it("rebuilds caution warnings and penalty points when a caution is deleted", () => {
+    let match = bout();
+    match = scoreCaution(match, "green", 2_000);
+    match = scoreCaution(match, "green", 2_100);
+    match = scoreCaution(match, "green", 2_200);
+    assert.deepEqual(scores(match), { green: 0, red: 1 });
+    assert.equal(match.cautions.green, 3);
+    const penaltyId = match.actions[2]!.id;
+    const corrected = deleteBoutAction(match, penaltyId);
+    assert.ok(corrected);
+    assert.equal(corrected.cautions.green, 2);
+    assert.deepEqual(scores(corrected), { green: 0, red: 0 });
+    assert.equal(periodNotation(corrected, "green", "p1"), "C C");
   });
 
   it("updates a finished book entry when a mistaken takedown is deleted", () => {

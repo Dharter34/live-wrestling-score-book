@@ -233,6 +233,7 @@ export function normalizeBout(raw: Bout): Bout {
     periodStarts: raw.periodStarts ?? {},
     lockedHands: raw.lockedHands ?? countedLockedHands(raw.actions ?? []),
     chart: recountedChart(raw),
+    cautions: countedCautions(raw.actions ?? []),
   };
   next.periodStarts = filledPeriodStarts(next);
   return next;
@@ -240,6 +241,14 @@ export function normalizeBout(raw: Bout): Bout {
 
 function isLockedHandsAction(action: ScoreAction): boolean {
   return action.detail === "locked" || action.notation.startsWith("LH") || action.label === "Locked hands";
+}
+
+function countedCautions(actions: ScoreAction[]): Record<Side, number> {
+  const counts = { green: 0, red: 0 };
+  for (const action of actions) {
+    if (action.kind === "caution") counts[action.actor] += 1;
+  }
+  return counts;
 }
 
 function countedLockedHands(actions: ScoreAction[]): Record<Side, number> {
@@ -714,13 +723,38 @@ export function scoreStalling(bout: Bout, offender: Side, now: number): Bout {
   return next;
 }
 
+/** First two cautions for a wrestler are warnings. Later cautions award 1 point. */
+export const FREE_CAUTION_WARNINGS = 2;
+
+export interface CautionStatus {
+  count: number;
+  firstWarningUsed: boolean;
+  secondWarningUsed: boolean;
+  next: "warning" | "penalty";
+}
+
+export function cautionCount(bout: Bout, side: Side): number {
+  return countedCautions(bout.actions ?? [])[side];
+}
+
+export function cautionStatus(bout: Bout, side: Side): CautionStatus {
+  const count = cautionCount(bout, side);
+  return {
+    count,
+    firstWarningUsed: count >= 1,
+    secondWarningUsed: count >= 2,
+    next: count < FREE_CAUTION_WARNINGS ? "warning" : "penalty",
+  };
+}
+
 export function scoreCaution(bout: Bout, offender: Side, now: number): Bout {
   const next = syncBout(cloneBout(bout), now);
   if (next.status !== "live") return next;
   rememberScoringPeriodStart(next);
-  next.cautions[offender] += 1;
+  if (!next.cautions) next.cautions = countedCautions(next.actions);
+  next.cautions[offender] = cautionCount(next, offender) + 1;
   const count = next.cautions[offender];
-  if (count <= 2) {
+  if (count <= FREE_CAUTION_WARNINGS) {
     award(next, offender, null, "caution", 0, "C", "Caution");
   } else {
     const opponent = otherSide(offender);
@@ -1285,7 +1319,7 @@ function applyRecordedAction(bout: Bout, recorded: ScoreAction): boolean {
   if (recorded.kind === "caution") {
     bout.cautions[actor] += 1;
     const count = bout.cautions[actor];
-    if (count <= 2) {
+    if (count <= FREE_CAUTION_WARNINGS) {
       bout.actions.push({ ...recorded, beneficiary: null, points: 0, notation: "C", label: "Caution" });
     } else {
       bout.actions.push({
