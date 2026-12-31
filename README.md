@@ -37,6 +37,8 @@ High school bout setup starts with 107, 114, 121, 127, 133, 139, 145, 152, 160, 
 
 When every weight in the active ruleset list has at least one finished bout, Finish match saves the dual: both school names, ruleset, final team score, every bout result, and the finish time. Weights that have not wrestled stay listed as open. Finish match can still save after a confirmation that names those missing weights. Saving clears the live bout, session book, and team score. The next dual asks for two new school names and keeps roster wrestlers unless a school name is replaced. Saved matches stay in the match log with school names, final team score, and date.
 
+The Completed duals tab lists those saved duals. Open any finished dual to review its bouts, scores, and results. Opening a review does not start the next dual or replace the current dual. After Finish match, the Next dual screen still waits for the two school names; use Completed duals to review the dual that was just saved without starting that next dual.
+
 Deleting a saved match, or the current dual as a whole, asks for a delete password stored in this browser. The first whole-match delete sets that password. A wrong password deletes nothing. After the password is accepted, a confirmation is still required. Single-bout delete stays on the earlier confirmation and does not use this password.
 
 Dual-meet team points use the two roster team names. A finished bout awards 3 for a decision, 4 for a major decision, 5 for a technical fall, and 6 for a fall, forfeit, default, or disqualification. Violations can deduct team points without changing the bout score. Team-score entries stay with the session and appear in CSV and printable exports.

@@ -464,6 +464,18 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; padding: 4
   background: #1f1608;
 }
 
+.app-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.app-tab[aria-selected="true"] {
+  background: #f4f1ea;
+  color: #111;
+  border-color: #f4f1ea;
+}
+
 .live-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
