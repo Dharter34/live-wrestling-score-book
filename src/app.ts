@@ -1,5 +1,4 @@
 import {
-  WEIGHTS,
   adjustPeriodClock,
   boutHasMaterialProgress,
   canAwardPin,
@@ -90,6 +89,8 @@ import {
   loadRuleset,
   loadSavedMatches,
   loadTeamScore,
+  loadWeights,
+  restoreDefaultWeights,
   saveBook,
   saveCurrent,
   saveDeletePassword,
@@ -98,7 +99,17 @@ import {
   saveRuleset,
   saveSavedMatches,
   saveTeamScore,
+  saveWeights,
 } from "./storage.ts";
+import {
+  addWeightClass,
+  defaultWeightList,
+  listedWeightOrFirst,
+  moveWeight,
+  removeWeightClass,
+  replaceWeightClass,
+  sortWeightList,
+} from "./weights.ts";
 import {
   finishDual,
   finishMatchReady,
@@ -132,7 +143,7 @@ import {
   isTypingTarget,
 } from "./keyboard.ts";
 
-type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting" | "saved" | "nextDual";
+type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting" | "saved" | "nextDual" | "weights";
 
 type DeleteTarget = { kind: "current" } | { kind: "saved"; id: string };
 
@@ -195,6 +206,10 @@ export function mount(root: HTMLElement): void {
   let rosterForm = { name: "", weight: "", teamIndex: 0 as 0 | 1 };
   let rosterTeamPage: 0 | 1 = 0;
   let rosterReturnView: View = "home";
+  let weightsReturnView: View = "home";
+  let weightsRuleset: Ruleset = loadRuleset();
+  let weightsAdd = "";
+  let rosterCustomWeight = "";
   let choiceChooser: Side | null = null;
   let choiceDeferred = false;
   /** Wrestler designated to have period-2 choice (before any defer); period 3 goes to the other. */
@@ -422,6 +437,7 @@ export function mount(root: HTMLElement): void {
     else if (view === "scouting") shell.append(renderScouting());
     else if (view === "saved") shell.append(renderSavedMatch());
     else if (view === "nextDual") shell.append(renderNextDual());
+    else if (view === "weights") shell.append(renderWeights());
     root.append(shell);
     if (sheet?.kind === "cell") root.append(renderCellSheet());
     else if (sheet?.kind === "forfeit") root.append(renderSheet(createBout(draftBout())));
@@ -460,8 +476,16 @@ export function mount(root: HTMLElement): void {
       rosterEditId = null;
       rosterTeamPage = 0;
       rosterForm = { name: "", weight: "", teamIndex: 0 };
+      rosterCustomWeight = "";
       rosterReturnView = "home";
       view = "roster";
+      render();
+    }));
+    wrap.append(button("Weight classes", "block", () => {
+      weightsRuleset = currentRuleset();
+      weightsAdd = "";
+      weightsReturnView = "home";
+      view = "weights";
       render();
     }));
     wrap.append(button("Scouting report", "block", () => {
@@ -522,8 +546,9 @@ export function mount(root: HTMLElement): void {
   const renderDualCard = () => {
     roster = loadRoster();
     const ruleset = currentRuleset();
-    const open = missingWeights(book, ruleset);
-    const ready = finishMatchReady(book, ruleset);
+    const weights = loadWeights(ruleset);
+    const open = missingWeights(book, ruleset, weights);
+    const ready = finishMatchReady(book, ruleset, weights);
     const totals = teamTotals(teamScore);
     const card = document.createElement("section");
     card.className = "card dual-card";
@@ -578,7 +603,7 @@ export function mount(root: HTMLElement): void {
       if (!window.confirm("A bout is still live. Finish the dual and discard the live bout?")) return;
     }
     const ruleset = currentRuleset();
-    const open = missingWeights(book, ruleset);
+    const open = missingWeights(book, ruleset, loadWeights(ruleset));
     if (open.length > 0) {
       const ok = window.confirm(
         `These weights have not wrestled: ${open.join(", ")}. Finish the match anyway and save this dual?`,
@@ -1127,8 +1152,20 @@ export function mount(root: HTMLElement): void {
         <button type="button" class="btn" data-rules="ncaa" aria-pressed="${draft.ruleset === "ncaa"}">College</button>
       </div>
     `;
-    wrap.append(selectField("Weight", "weight", draft.weight, WEIGHTS[draft.ruleset]));
+    const setupWeights = loadWeights(draft.ruleset);
+    draft.weight = listedWeightOrFirst(setupWeights, draft.weight);
+    const weightField = selectField("Weight", "weight", draft.weight, setupWeights);
+    weightField.querySelector("select")?.setAttribute("data-weight-select", "true");
+    wrap.append(weightField);
     wrap.append(textField("Custom weight", "customWeight", draft.customWeight, "Optional"));
+    wrap.append(button("Edit weight classes", "block", () => {
+      readDraft(wrap);
+      weightsRuleset = draft.ruleset;
+      weightsAdd = "";
+      weightsReturnView = "setup";
+      view = "weights";
+      render();
+    }));
     const greenTeamName = roster.teamNames[draft.greenTeamSlot];
     const redTeamName = roster.teamNames[draft.greenTeamSlot === 0 ? 1 : 0];
     const teamBar = document.createElement("div");
@@ -1168,6 +1205,7 @@ export function mount(root: HTMLElement): void {
       rosterEditId = null;
       rosterTeamPage = 0;
       rosterForm = { name: "", weight: "", teamIndex: 0 };
+      rosterCustomWeight = "";
       rosterReturnView = "setup";
       view = "roster";
       render();
@@ -1201,7 +1239,7 @@ export function mount(root: HTMLElement): void {
       node.addEventListener("click", () => {
         readDraft(wrap);
         draft.ruleset = (node as HTMLElement).dataset.rules === "ncaa" ? "ncaa" : "nfhs";
-        draft.weight = WEIGHTS[draft.ruleset][0];
+        draft.weight = loadWeights(draft.ruleset)[0] ?? "";
         saveRuleset(draft.ruleset);
         render();
       });
@@ -1243,6 +1281,123 @@ export function mount(root: HTMLElement): void {
       sheet = null;
       persist();
       render();
+    });
+    return wrap;
+  };
+
+  const persistWeightList = (weights: string[]) => {
+    saveWeights(weightsRuleset, weights);
+    render();
+  };
+
+  const renderWeights = () => {
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    wrap.dataset.weightEditor = "true";
+    const weights = loadWeights(weightsRuleset);
+    wrap.innerHTML = `
+      <header class="topbar">
+        <button type="button" class="btn ghost" data-back>Back</button>
+        <strong>Weight classes</strong>
+        <span></span>
+      </header>
+      <div class="seg">
+        <button type="button" class="btn" data-rules="nfhs" aria-pressed="${weightsRuleset === "nfhs"}">High School</button>
+        <button type="button" class="btn" data-rules="ncaa" aria-pressed="${weightsRuleset === "ncaa"}">College</button>
+      </div>
+      <div class="card">
+        <p class="kicker">${esc(weightsRuleset === "ncaa" ? "College" : "High School")}</p>
+        <p class="muted">Add, change, remove, or reorder classes for this ruleset. The list stays in this browser and is used for bout setup, roster entry, and Finish match.</p>
+      </div>
+    `;
+
+    const list = document.createElement("div");
+    list.className = "weight-list";
+    weights.forEach((weight, index) => {
+      const row = document.createElement("div");
+      row.className = "weight-row";
+      row.dataset.weightRow = weight;
+      row.innerHTML = `
+        <input data-weight-input value="${esc(weight)}" autocomplete="off" aria-label="Weight class ${index + 1}" />
+        <div class="row weight-row-actions">
+          <button type="button" class="btn" data-up ${index === 0 ? "disabled" : ""}>Up</button>
+          <button type="button" class="btn" data-down ${index === weights.length - 1 ? "disabled" : ""}>Down</button>
+          <button type="button" class="btn danger" data-remove>Remove</button>
+        </div>
+      `;
+      row.querySelector("[data-weight-input]")?.addEventListener("change", (event) => {
+        const value = (event.target as HTMLInputElement).value;
+        const next = replaceWeightClass(weights, index, value);
+        if (!next) {
+          window.alert("Enter a unique weight class.");
+          render();
+          return;
+        }
+        persistWeightList(next);
+      });
+      row.querySelector("[data-up]")?.addEventListener("click", () => {
+        persistWeightList(moveWeight(weights, index, -1));
+      });
+      row.querySelector("[data-down]")?.addEventListener("click", () => {
+        persistWeightList(moveWeight(weights, index, 1));
+      });
+      row.querySelector("[data-remove]")?.addEventListener("click", () => {
+        const next = removeWeightClass(weights, index);
+        if (!next) {
+          window.alert("Keep at least one weight class.");
+          return;
+        }
+        persistWeightList(next);
+      });
+      list.append(row);
+    });
+    wrap.append(list);
+
+    const addForm = document.createElement("form");
+    addForm.className = "stack";
+    addForm.append(textField("Add weight class", "weightAdd", weightsAdd, "e.g. 130"));
+    const addBtn = document.createElement("button");
+    addBtn.className = "btn primary block";
+    addBtn.type = "submit";
+    addBtn.textContent = "Add weight class";
+    addForm.append(addBtn);
+    addForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const data = new FormData(addForm);
+      weightsAdd = String(data.get("weightAdd") ?? "");
+      const next = addWeightClass(weights, weightsAdd);
+      if (!next) {
+        window.alert("Enter a unique weight class.");
+        return;
+      }
+      weightsAdd = "";
+      persistWeightList(next);
+    });
+    wrap.append(addForm);
+
+    wrap.append(button("Sort lowest to highest", "block", () => {
+      persistWeightList(sortWeightList(weights));
+    }));
+    wrap.append(button("Restore default list", "block", () => {
+      const defaults = defaultWeightList(weightsRuleset);
+      if (!window.confirm(`Restore the default ${weightsRuleset === "ncaa" ? "college" : "high school"} weights: ${defaults.join(", ")}?`)) {
+        return;
+      }
+      restoreDefaultWeights(weightsRuleset);
+      weightsAdd = "";
+      render();
+    }));
+
+    wrap.querySelector("[data-back]")?.addEventListener("click", () => {
+      view = weightsReturnView;
+      render();
+    });
+    wrap.querySelectorAll("[data-rules]").forEach((node) => {
+      node.addEventListener("click", () => {
+        weightsRuleset = (node as HTMLElement).dataset.rules === "ncaa" ? "ncaa" : "nfhs";
+        weightsAdd = "";
+        render();
+      });
     });
     return wrap;
   };
@@ -1322,7 +1477,14 @@ export function mount(root: HTMLElement): void {
     const form = document.createElement("form");
     form.className = "stack roster-form";
     form.append(textField("Name", "rosterName", rosterForm.name, "Wrestler name"));
-    form.append(textField("Weight class", "rosterWeight", rosterForm.weight, "e.g. 157"));
+    const rosterWeights = loadWeights(currentRuleset());
+    const rosterListed = rosterWeights.includes(rosterForm.weight);
+    const rosterSelectValue = rosterListed ? rosterForm.weight : (rosterWeights[0] ?? "");
+    const rosterCustomValue = rosterCustomWeight || (rosterForm.weight && !rosterListed ? rosterForm.weight : "");
+    const rosterWeightField = selectField("Weight class", "rosterWeight", rosterSelectValue, rosterWeights);
+    rosterWeightField.querySelector("select")?.setAttribute("data-roster-weight-select", "true");
+    form.append(rosterWeightField);
+    form.append(textField("Custom weight", "rosterCustomWeight", rosterCustomValue, "Optional"));
     const save = document.createElement("button");
     save.className = "btn primary block";
     save.type = "submit";
@@ -1332,6 +1494,7 @@ export function mount(root: HTMLElement): void {
       form.append(button("Cancel edit", "ghost block", () => {
         rosterEditId = null;
         rosterForm = { name: "", weight: "", teamIndex: teamPage };
+        rosterCustomWeight = "";
         render();
       }));
     }
@@ -1339,10 +1502,12 @@ export function mount(root: HTMLElement): void {
       event.preventDefault();
       const data = new FormData(form);
       const wrestlerTeamIndex = (rosterEditId ? rosterForm.teamIndex : teamPage) as 0 | 1;
+      const selectedWeight = String(data.get("rosterWeight") ?? "");
+      const customWeight = String(data.get("rosterCustomWeight") ?? "").trim();
       const entry = {
         name: String(data.get("rosterName") ?? ""),
         team: roster.teamNames[wrestlerTeamIndex] ?? roster.teamNames[teamPage],
-        weight: String(data.get("rosterWeight") ?? ""),
+        weight: customWeight || selectedWeight,
       };
       if (!entry.name.trim()) {
         window.alert("Enter a wrestler name.");
@@ -1355,6 +1520,7 @@ export function mount(root: HTMLElement): void {
       saveRoster(roster);
       rosterEditId = null;
       rosterForm = { name: "", weight: "", teamIndex: teamPage };
+      rosterCustomWeight = "";
       render();
     });
     wrap.append(form);
@@ -1405,6 +1571,7 @@ export function mount(root: HTMLElement): void {
             weight: wrestler.weight,
             teamIndex: ti >= 0 ? ti : teamPage,
           };
+          rosterCustomWeight = loadWeights(currentRuleset()).includes(wrestler.weight) ? "" : wrestler.weight;
           if (ti >= 0 && ti !== teamPage) rosterTeamPage = ti;
           render();
         });
@@ -1415,6 +1582,7 @@ export function mount(root: HTMLElement): void {
           if (rosterEditId === wrestler.id) {
             rosterEditId = null;
             rosterForm = { name: "", weight: "", teamIndex: teamPage };
+            rosterCustomWeight = "";
           }
           render();
         });
@@ -1427,6 +1595,9 @@ export function mount(root: HTMLElement): void {
           weight: weightGroup.weightClass,
           teamIndex: teamPage,
         };
+        rosterCustomWeight = loadWeights(currentRuleset()).includes(weightGroup.weightClass)
+          ? ""
+          : weightGroup.weightClass;
         render();
         form.scrollIntoView({ behavior: "smooth", block: "nearest" });
       });
@@ -1435,6 +1606,7 @@ export function mount(root: HTMLElement): void {
     const quickAdd = button(`Add wrestler to ${teamName}`, "ghost block", () => {
       rosterEditId = null;
       rosterForm = { name: "", weight: "", teamIndex: teamPage };
+      rosterCustomWeight = "";
       render();
       form.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
@@ -1451,6 +1623,7 @@ export function mount(root: HTMLElement): void {
         rosterTeamPage = otherTeamPage;
         rosterEditId = null;
         rosterForm = { name: "", weight: "", teamIndex: otherTeamPage };
+        rosterCustomWeight = "";
         render();
       }),
     );
@@ -2486,7 +2659,7 @@ export function mount(root: HTMLElement): void {
 function emptyDraft(ruleset: Ruleset): SetupDraft {
   return {
     ruleset,
-    weight: WEIGHTS[ruleset][0],
+    weight: loadWeights(ruleset)[0] ?? "",
     customWeight: "",
     greenName: "",
     greenTeam: "",
@@ -2681,7 +2854,7 @@ function rosterPickIdForWrestler(roster: RosterState, name: string, team: string
 }
 
 function boutToSetupDraft(bout: Bout, roster: RosterState): SetupDraft {
-  const weights = WEIGHTS[bout.ruleset];
+  const weights = loadWeights(bout.ruleset);
   const listed = weights.includes(bout.weight);
   const greenIdx = roster.teamNames.indexOf(bout.green.team);
   const greenTeamSlot: 0 | 1 = greenIdx === 1 ? 1 : 0;

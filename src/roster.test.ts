@@ -68,8 +68,23 @@ describe("roster helpers", () => {
     assert.equal(grouped.length, 2);
     assert.equal(grouped[0]?.team, DEFAULT_TEAM_NAMES[0]);
     const firstWeights = grouped[0]?.weightGroups.map((g) => g.weightClass) ?? [];
-    assert.deepEqual(firstWeights, ["126", "132", "150", "157"]);
-    assert.equal(grouped[0]?.weightGroups.find((g) => g.weightClass === "157")?.wrestlers.length, 2);
+    assert.deepEqual(firstWeights, ["127", "133", "152", "160"]);
+    assert.equal(grouped[0]?.weightGroups.find((g) => g.weightClass === "160")?.wrestlers.length, 2);
+  });
+
+  it("keeps wrestlers whose stored weight is off the current list", () => {
+    const groups = groupWrestlersByWeightClass([
+      { id: "1", name: "Jamie Carter", team: "T", weight: "141" },
+      { id: "2", name: "Sam Parker", team: "T", weight: "149" },
+      { id: "3", name: "Pat No Weight", team: "T", weight: "" },
+    ]);
+    assert.deepEqual(
+      groups.map((g) => g.displayLabel),
+      ["141 lbs", "149 lbs", "No weight"],
+    );
+    assert.equal(groups[0]?.wrestlers[0]?.name, "Jamie Carter");
+    assert.equal(groups[1]?.wrestlers[0]?.name, "Sam Parker");
+    assert.equal(groups[2]?.wrestlers[0]?.name, "Pat No Weight");
   });
 
   it("reads legacy flat JSON arrays from storage shape", () => {
