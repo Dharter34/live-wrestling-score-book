@@ -83,15 +83,36 @@ import {
 import {
   loadBook,
   loadCurrent,
+  loadDeletePassword,
+  loadNextDualPending,
   loadRoster,
   loadRuleset,
+  loadSavedMatches,
   loadTeamScore,
   saveBook,
   saveCurrent,
+  saveDeletePassword,
+  saveNextDualPending,
   saveRoster,
   saveRuleset,
+  saveSavedMatches,
   saveTeamScore,
 } from "./storage.ts";
+import {
+  finishDual,
+  finishMatchReady,
+  formatMatchDate,
+  matchLogLabel,
+  missingWeights,
+  removeSavedMatch,
+  sessionRuleset,
+  type SavedMatch,
+} from "./dual.ts";
+import {
+  createPasswordRecord,
+  passwordIsSet,
+  passwordMatches,
+} from "./deletepass.ts";
 import {
   addTeamDeduction,
   awardTeamPointsForBout,
@@ -110,7 +131,15 @@ import {
   isTypingTarget,
 } from "./keyboard.ts";
 
-type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting";
+type View = "home" | "setup" | "live" | "detail" | "roster" | "scouting" | "saved" | "nextDual";
+
+type DeleteTarget = { kind: "current" } | { kind: "saved"; id: string };
+
+type DeleteGate =
+  | { step: "set"; target: DeleteTarget; error: string }
+  | { step: "enter"; target: DeleteTarget; error: string }
+  | { step: "confirm"; target: DeleteTarget }
+  | null;
 
 type Sheet =
   | { kind: "near"; side: Side }
@@ -150,6 +179,12 @@ export function mount(root: HTMLElement): void {
   let book = loadBook();
   let roster = loadRoster();
   let teamScore = reconcileTeamScore(loadTeamScore(), book, roster.teamNames);
+  let matches = loadSavedMatches();
+  let nextDualPending = loadNextDualPending();
+  let savedMatchId: string | null = null;
+  let detailFromSaved = false;
+  let deleteGate: DeleteGate = null;
+  let nextDualNames: [string, string] = ["", ""];
   let detailId: string | null = null;
   let sheet: Sheet = null;
   let undo: Bout[] = [];
@@ -169,7 +204,8 @@ export function mount(root: HTMLElement): void {
   let tapTimer = 0;
   let raf = 0;
 
-  if (bout?.status === "live") view = "live";
+  if (nextDualPending) view = "nextDual";
+  else if (bout?.status === "live") view = "live";
 
   const openChoiceSheet = () => {
     sheet = { kind: "choice" };
@@ -218,6 +254,38 @@ export function mount(root: HTMLElement): void {
     saveCurrent(bout && bout.status === "live" ? bout : null);
     saveBook(book);
     saveTeamScore(teamScore);
+    saveSavedMatches(matches);
+    saveNextDualPending(nextDualPending);
+  };
+
+  const currentRuleset = () => sessionRuleset(book, loadRuleset());
+
+  const clearLiveBout = () => {
+    bout = null;
+    undo = [];
+    sheet = null;
+    clearPendingTaps();
+    choiceChooser = null;
+    choiceDeferred = false;
+    period2DesignatedChooser = null;
+    rideout1Chooser = null;
+  };
+
+  const clearCurrentDual = () => {
+    clearLiveBout();
+    book = [];
+    teamScore = [];
+    detailId = null;
+    detailFromSaved = false;
+    persist();
+  };
+
+  const applySavedSession = () => {
+    book = [];
+    teamScore = [];
+    clearLiveBout();
+    detailId = null;
+    detailFromSaved = false;
   };
 
   const removeFinishedBout = (boutId: string) => {
@@ -347,9 +415,13 @@ export function mount(root: HTMLElement): void {
     else if (view === "detail") shell.append(renderDetail());
     else if (view === "roster") shell.append(renderRoster());
     else if (view === "scouting") shell.append(renderScouting());
+    else if (view === "saved") shell.append(renderSavedMatch());
+    else if (view === "nextDual") shell.append(renderNextDual());
     root.append(shell);
     if (sheet?.kind === "cell") root.append(renderCellSheet());
+    else if (sheet?.kind === "forfeit") root.append(renderSheet(createBout(draftBout())));
     else if (sheet && bout) root.append(renderSheet(bout));
+    if (deleteGate) root.append(renderDeleteGate());
   };
 
   const renderHome = () => {
@@ -362,7 +434,13 @@ export function mount(root: HTMLElement): void {
         <p>Live mat-side scoring for high school and college. The current bout and this session's book stay in this browser.</p>
       </header>
     `;
+    wrap.append(renderDualCard());
     const start = button("New bout", "primary block", () => {
+      if (nextDualPending) {
+        view = "nextDual";
+        render();
+        return;
+      }
       if (bout?.status === "live" && !window.confirm("A bout is still live. Start a new one and leave the current bout?")) return;
       draft = emptyDraft(loadRuleset());
       roster = loadRoster();
@@ -432,7 +510,427 @@ export function mount(root: HTMLElement): void {
       }),
     );
     wrap.append(exportRow);
+    wrap.append(renderMatchLog());
     return wrap;
+  };
+
+  const renderDualCard = () => {
+    roster = loadRoster();
+    const ruleset = currentRuleset();
+    const open = missingWeights(book, ruleset);
+    const ready = finishMatchReady(book, ruleset);
+    const totals = teamTotals(teamScore);
+    const card = document.createElement("section");
+    card.className = "card dual-card";
+    card.dataset.dualCard = "true";
+    card.innerHTML = `
+      <p class="kicker">Current dual</p>
+      <p><strong>${esc(roster.teamNames[0])}</strong> ${totals[0]} – ${totals[1]} <strong>${esc(roster.teamNames[1])}</strong></p>
+      <p class="muted">${esc(ruleset === "ncaa" ? "College" : "High School")} · ${book.length} finished bout${book.length === 1 ? "" : "s"}</p>
+    `;
+    if (ready) {
+      const done = document.createElement("p");
+      done.className = "muted";
+      done.dataset.dualComplete = "true";
+      done.textContent = "Every weight in this ruleset has a finished bout.";
+      card.append(done);
+    } else {
+      const openNote = document.createElement("p");
+      openNote.className = "open-weights";
+      openNote.dataset.openWeights = open.join(",");
+      openNote.textContent = `Still open: ${open.join(", ")}`;
+      card.append(openNote);
+    }
+    if (book.length > 0) {
+      const finish = button("Finish match", "primary block", () => {
+        void finishCurrentDual();
+      });
+      finish.dataset.finishMatch = "true";
+      card.append(finish);
+      const remove = button("Delete this dual", "danger block", () => {
+        beginDelete({ kind: "current" });
+      });
+      remove.dataset.deleteCurrentDual = "true";
+      card.append(remove);
+    } else if (bout?.status === "live" || teamScore.length > 0) {
+      const remove = button("Delete this dual", "danger block", () => {
+        beginDelete({ kind: "current" });
+      });
+      remove.dataset.deleteCurrentDual = "true";
+      card.append(remove);
+    }
+    return card;
+  };
+
+  const finishCurrentDual = async () => {
+    roster = loadRoster();
+    syncTeamScore();
+    if (book.length === 0) {
+      window.alert("Finish at least one bout before saving the dual.");
+      return;
+    }
+    if (bout?.status === "live") {
+      if (!window.confirm("A bout is still live. Finish the dual and discard the live bout?")) return;
+    }
+    const ruleset = currentRuleset();
+    const open = missingWeights(book, ruleset);
+    if (open.length > 0) {
+      const ok = window.confirm(
+        `These weights have not wrestled: ${open.join(", ")}. Finish the match anyway and save this dual?`,
+      );
+      if (!ok) return;
+    } else if (!window.confirm("Save this dual and clear the session so another match can start?")) {
+      return;
+    }
+    const saved = finishDual(matches, {
+      teamNames: roster.teamNames,
+      ruleset,
+      book,
+      teamScore,
+    });
+    matches = saved.matches;
+    applySavedSession();
+    nextDualPending = true;
+    nextDualNames = ["", ""];
+    persist();
+    view = "nextDual";
+    render();
+  };
+
+  const renderMatchLog = () => {
+    const wrap = document.createElement("section");
+    wrap.className = "stack";
+    wrap.dataset.matchLog = "true";
+    const heading = document.createElement("p");
+    heading.className = "kicker";
+    heading.textContent = "Match log";
+    wrap.append(heading);
+    if (matches.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No saved matches yet. Finish a dual to keep it here.";
+      wrap.append(empty);
+      return wrap;
+    }
+    const list = document.createElement("div");
+    list.className = "book";
+    for (const match of matches) {
+      list.append(savedMatchButton(match));
+    }
+    wrap.append(list);
+    return wrap;
+  };
+
+  const savedMatchButton = (match: SavedMatch) => {
+    const item = document.createElement("div");
+    item.className = "book-item";
+    item.dataset.savedMatch = match.id;
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "book-open";
+    open.innerHTML = `
+      <span>
+        <b>${esc(matchLogLabel(match))}</b>
+        <span class="muted">${esc(formatMatchDate(match.finishedAt))}</span>
+        <span class="muted">${match.book.length} bout${match.book.length === 1 ? "" : "s"} · ${esc(match.ruleset === "ncaa" ? "College" : "High School")}</span>
+      </span>
+    `;
+    open.addEventListener("click", () => {
+      savedMatchId = match.id;
+      view = "saved";
+      sheet = null;
+      render();
+    });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn danger book-delete";
+    remove.dataset.deleteSavedMatch = match.id;
+    remove.textContent = "Delete";
+    remove.setAttribute("aria-label", `Delete saved match ${matchLogLabel(match)}`);
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      beginDelete({ kind: "saved", id: match.id });
+    });
+    item.append(open, remove);
+    return item;
+  };
+
+  const renderNextDual = () => {
+    const wrap = document.createElement("form");
+    wrap.className = "stack";
+    wrap.dataset.nextDual = "true";
+    wrap.innerHTML = `
+      <header class="hero">
+        <p class="kicker">Next dual</p>
+        <h1>New schools</h1>
+        <p>The last dual is saved in the match log. Set the two school names for the next dual. Roster wrestlers stay unless you replace a school name.</p>
+      </header>
+    `;
+    wrap.append(textField("Team 1 school", "team0", nextDualNames[0], "School"));
+    wrap.append(textField("Team 2 school", "team1", nextDualNames[1], "School"));
+    const go = document.createElement("button");
+    go.className = "btn primary block";
+    go.type = "submit";
+    go.textContent = "Start next dual";
+    wrap.append(go);
+    wrap.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const data = new FormData(wrap);
+      const team0 = String(data.get("team0") ?? "").trim();
+      const team1 = String(data.get("team1") ?? "").trim();
+      nextDualNames = [team0, team1];
+      if (!team0 || !team1) {
+        window.alert("Enter both school names for the next dual.");
+        return;
+      }
+      if (team0.toLowerCase() === team1.toLowerCase()) {
+        window.alert("Enter two different school names.");
+        return;
+      }
+      roster = loadRoster();
+      roster = renameRosterTeam(roster, 0, team0);
+      roster = renameRosterTeam(roster, 1, team1);
+      saveRoster(roster);
+      nextDualPending = false;
+      persist();
+      view = "home";
+      render();
+    });
+    return wrap;
+  };
+
+  const savedMatchById = () => matches.find((item) => item.id === savedMatchId) ?? null;
+
+  const renderSavedMatch = () => {
+    const match = savedMatchById();
+    const wrap = document.createElement("div");
+    wrap.className = "stack";
+    wrap.dataset.savedMatchView = match?.id ?? "";
+    const top = document.createElement("div");
+    top.className = "topbar";
+    top.append(button("Back", "", () => {
+      view = "home";
+      savedMatchId = null;
+      detailFromSaved = false;
+      render();
+    }));
+    const title = document.createElement("strong");
+    title.textContent = "Saved match";
+    top.append(title);
+    top.append(document.createElement("span"));
+    wrap.append(top);
+    if (!match) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "That saved match is no longer in the log.";
+      wrap.append(empty);
+      return wrap;
+    }
+    const hero = document.createElement("section");
+    hero.className = "hero";
+    hero.innerHTML = `
+      <p class="kicker">${esc(formatMatchDate(match.finishedAt))}</p>
+      <h1>${esc(match.teamNames[0])} vs ${esc(match.teamNames[1])}</h1>
+      <div class="result-score"><span>${match.teamTotals[0]}</span> – <span>${match.teamTotals[1]}</span></div>
+      <p>${esc(match.ruleset === "ncaa" ? "College" : "High School")} · ${match.book.length} bout${match.book.length === 1 ? "" : "s"}</p>
+    `;
+    wrap.append(hero);
+    const list = document.createElement("div");
+    list.className = "book";
+    if (match.book.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "This saved match has no bouts.";
+      wrap.append(empty);
+    } else {
+      for (const entry of match.book) {
+        const item = document.createElement("div");
+        item.className = "book-item";
+        const winner = entry.winner === "green" ? entry.green.name : entry.red.name;
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "book-open";
+        open.innerHTML = `
+          <span>
+            <b>${esc(entry.weight)} · ${esc(entry.green.name)} vs ${esc(entry.red.name)}</b>
+            <span class="muted">${esc(winner)} wins · ${esc(entry.resultLabel)}</span>
+            <span class="muted">${entry.greenScore}-${entry.redScore}</span>
+          </span>
+        `;
+        open.addEventListener("click", () => {
+          detailId = entry.id;
+          detailFromSaved = true;
+          view = "detail";
+          sheet = null;
+          detailUndo = [];
+          render();
+        });
+        item.append(open);
+        list.append(item);
+      }
+      wrap.append(list);
+    }
+    const remove = button("Delete saved match", "danger block", () => {
+      beginDelete({ kind: "saved", id: match.id });
+    });
+    remove.dataset.deleteSavedMatch = match.id;
+    wrap.append(remove);
+    return wrap;
+  };
+
+  const beginDelete = (target: DeleteTarget) => {
+    const record = loadDeletePassword();
+    deleteGate = passwordIsSet(record)
+      ? { step: "enter", target, error: "" }
+      : { step: "set", target, error: "" };
+    render();
+  };
+
+  const performDelete = (target: DeleteTarget) => {
+    if (target.kind === "current") {
+      clearCurrentDual();
+      deleteGate = null;
+      view = "home";
+      render();
+      return;
+    }
+    matches = removeSavedMatch(matches, target.id);
+    if (savedMatchId === target.id) {
+      savedMatchId = null;
+      detailFromSaved = false;
+      view = "home";
+    }
+    persist();
+    deleteGate = null;
+    render();
+  };
+
+  const renderDeleteGate = () => {
+    const back = document.createElement("div");
+    back.className = "sheet-back";
+    const panel = document.createElement("form");
+    panel.className = "sheet";
+    panel.dataset.deleteGate = deleteGate?.step ?? "";
+    const close = () => {
+      deleteGate = null;
+      render();
+    };
+    back.addEventListener("click", (event) => {
+      if (event.target === back) close();
+    });
+    const gate = deleteGate;
+    if (!gate) return back;
+
+    const targetLabel =
+      gate.target.kind === "current" ? "this dual" : "this saved match";
+
+    if (gate.step === "set") {
+      panel.innerHTML = `
+        <h2>Set delete password</h2>
+        <p class="muted">The first time a whole match is deleted, set a password. It stays in this browser. Single-bout deletes do not need it.</p>
+      `;
+      const passwordField = textField("New password", "deletePassword", "", "Password");
+      passwordField.querySelector("input")?.setAttribute("type", "password");
+      const confirmField = textField("Confirm password", "deletePasswordConfirm", "", "Password");
+      confirmField.querySelector("input")?.setAttribute("type", "password");
+      panel.append(passwordField, confirmField);
+      if (gate.error) {
+        const err = document.createElement("p");
+        err.className = "delete-error";
+        err.dataset.deleteError = "true";
+        err.textContent = gate.error;
+        panel.append(err);
+      }
+      const save = document.createElement("button");
+      save.className = "btn primary block";
+      save.type = "submit";
+      save.textContent = "Save password";
+      panel.append(save);
+      panel.addEventListener("submit", (event) => {
+        event.preventDefault();
+        void (async () => {
+          const data = new FormData(panel);
+          const password = String(data.get("deletePassword") ?? "");
+          const confirmPassword = String(data.get("deletePasswordConfirm") ?? "");
+          if (!password.trim()) {
+            deleteGate = { step: "set", target: gate.target, error: "Enter a password." };
+            render();
+            return;
+          }
+          if (password.trim() !== confirmPassword.trim()) {
+            deleteGate = { step: "set", target: gate.target, error: "Those passwords do not match." };
+            render();
+            return;
+          }
+          const record = await createPasswordRecord(password);
+          if (!record) {
+            deleteGate = { step: "set", target: gate.target, error: "Enter a password." };
+            render();
+            return;
+          }
+          saveDeletePassword(record);
+          deleteGate = { step: "confirm", target: gate.target };
+          render();
+        })();
+      });
+    } else if (gate.step === "enter") {
+      panel.innerHTML = `
+        <h2>Delete password</h2>
+        <p class="muted">Enter the delete password to remove ${esc(targetLabel)}.</p>
+      `;
+      const field = textField("Password", "deletePassword", "", "Password");
+      field.querySelector("input")?.setAttribute("type", "password");
+      panel.append(field);
+      if (gate.error) {
+        const err = document.createElement("p");
+        err.className = "delete-error";
+        err.dataset.deleteError = "true";
+        err.textContent = gate.error;
+        panel.append(err);
+      }
+      const unlock = document.createElement("button");
+      unlock.className = "btn danger block";
+      unlock.type = "submit";
+      unlock.textContent = "Continue";
+      panel.append(unlock);
+      panel.addEventListener("submit", (event) => {
+        event.preventDefault();
+        void (async () => {
+          const data = new FormData(panel);
+          const password = String(data.get("deletePassword") ?? "");
+          const ok = await passwordMatches(loadDeletePassword(), password);
+          if (!ok) {
+            deleteGate = {
+              step: "enter",
+              target: gate.target,
+              error: "That password is wrong. Nothing was deleted.",
+            };
+            render();
+            return;
+          }
+          deleteGate = { step: "confirm", target: gate.target };
+          render();
+        })();
+      });
+    } else {
+      panel.innerHTML = `
+        <h2>Confirm delete</h2>
+        <p class="muted">${
+          gate.target.kind === "current"
+            ? "Delete this dual? The session book and team score will be cleared. The roster stays."
+            : "Delete this saved match from the match log?"
+        }</p>
+      `;
+      const confirm = button("Delete", "danger block", () => {
+        performDelete(gate.target);
+      });
+      confirm.dataset.confirmDelete = "true";
+      panel.append(confirm);
+    }
+
+    panel.append(button("Cancel", "ghost block", close));
+    back.append(panel);
+    return back;
   };
 
   const renderScouting = () => {
@@ -607,6 +1105,10 @@ export function mount(root: HTMLElement): void {
   };
 
   const renderSetup = () => {
+    if (nextDualPending) {
+      view = "nextDual";
+      return renderNextDual();
+    }
     const wrap = document.createElement("form");
     wrap.className = "stack";
     wrap.innerHTML = `
@@ -1278,9 +1780,14 @@ export function mount(root: HTMLElement): void {
     side: Side,
     periodId: string,
     notation: string,
+    editable = true,
   ) => {
     const cell = document.createElement("td");
     cell.className = "note";
+    if (!editable) {
+      cell.textContent = notation || "—";
+      return cell;
+    }
     const tap = document.createElement("button");
     tap.type = "button";
     tap.className = "note-cell";
@@ -1304,6 +1811,7 @@ export function mount(root: HTMLElement): void {
     periods: Array<{ id: string; short: string; green?: string; red?: string }>,
     totals: { green: number; red: number },
     live?: Bout,
+    editable = true,
   ) => {
     const table = document.createElement("table");
     table.dataset.scoreTable = source;
@@ -1326,7 +1834,7 @@ export function mount(root: HTMLElement): void {
             : side === "green"
               ? period.green ?? ""
               : period.red ?? "";
-        row.append(notationCell(source, side, period.id, notation));
+        row.append(notationCell(source, side, period.id, notation, editable));
       }
       const pts = document.createElement("td");
       pts.textContent = String(totals[side]);
@@ -1349,12 +1857,16 @@ export function mount(root: HTMLElement): void {
   };
 
   const renderDetail = () => {
-    const entry = book.find((item) => item.id === detailId) ?? book[0];
+    const saved = detailFromSaved ? savedMatchById() : null;
+    const sourceBook = saved ? saved.book : book;
+    const sourceScore = saved ? saved.teamScore : teamScore;
+    const sourceTeams = saved ? saved.teamNames : roster.teamNames;
+    const entry = sourceBook.find((item) => item.id === detailId) ?? sourceBook[0];
     const wrap = document.createElement("div");
     wrap.className = "stack";
     if (!entry) {
       wrap.append(button("Back to book", "block", () => {
-        view = "home";
+        view = saved ? "saved" : "home";
         render();
       }));
       return wrap;
@@ -1362,9 +1874,9 @@ export function mount(root: HTMLElement): void {
     const winner = entry.winner === "green" ? entry.green : entry.red;
     wrap.innerHTML = `
       <header class="topbar">
-        <button type="button" class="btn ghost" data-home>Book</button>
+        <button type="button" class="btn ghost" data-home>${saved ? "Match" : "Book"}</button>
         <span class="muted">${esc(entry.weight)} · ${esc(rulesetLabel(entry.ruleset))}</span>
-        <button type="button" class="btn ghost" data-detail-undo ${detailUndo.length ? "" : "disabled"}>Undo</button>
+        <button type="button" class="btn ghost" data-detail-undo ${!saved && detailUndo.length ? "" : "disabled"}>Undo</button>
       </header>
       <section class="hero">
         <p class="kicker">${esc(bookResultLabel(entry))}</p>
@@ -1373,36 +1885,42 @@ export function mount(root: HTMLElement): void {
         <p>${esc(entry.green.name)} (${esc(entry.green.team || "Green")}) vs ${esc(entry.red.name)} (${esc(entry.red.team || "Red")})</p>
       </section>
     `;
-    const award = teamScore.find((item) => item.kind === "bout" && item.boutId === entry.id);
+    const award = sourceScore.find((item) => item.kind === "bout" && item.boutId === entry.id);
     if (award) {
       const awarded = document.createElement("p");
       awarded.className = "team-award-note";
-      awarded.textContent = `Team points: ${roster.teamNames[award.teamIndex]} +${award.points} · ${award.resultLabel ?? bookResultLabel(entry)}`;
+      awarded.textContent = `Team points: ${sourceTeams[award.teamIndex]} +${award.points} · ${award.resultLabel ?? bookResultLabel(entry)}`;
       wrap.append(awarded);
     }
-    wrap.append(renderTeamScoreStrip());
+    if (!saved) wrap.append(renderTeamScoreStrip());
     wrap.append(
       renderScoreTable(
         "detail",
         { green: entry.green.name, red: entry.red.name },
         entry.periods,
         { green: entry.greenScore, red: entry.redScore },
+        undefined,
+        !saved,
       ),
     );
-    wrap.append(button("Delete from book", "danger block", () => {
-      if (!window.confirm("Delete this bout from the session scorebook?")) return;
-      removeFinishedBout(entry.id);
-      view = "home";
-      sheet = null;
-      detailUndo = [];
-      render();
-    }));
+    if (!saved) {
+      wrap.append(button("Delete from book", "danger block", () => {
+        if (!window.confirm("Delete this bout from the session scorebook?")) return;
+        removeFinishedBout(entry.id);
+        view = "home";
+        sheet = null;
+        detailUndo = [];
+        render();
+      }));
+    }
     wrap.querySelector("[data-home]")?.addEventListener("click", () => {
-      view = "home";
+      view = saved ? "saved" : "home";
       sheet = null;
+      if (!saved) detailFromSaved = false;
       render();
     });
     wrap.querySelector("[data-detail-undo]")?.addEventListener("click", () => {
+      if (saved) return;
       const previous = detailUndo.pop();
       if (!previous) return;
       book = previous.book;

@@ -6,12 +6,17 @@ import {
   type RosterState,
 } from "./roster.ts";
 import { normalizeTeamScore, type TeamScoreEntry } from "./teamscore.ts";
+import { normalizeSavedMatches, type SavedMatch } from "./dual.ts";
+import { normalizePasswordRecord, type DeletePasswordRecord } from "./deletepass.ts";
 
 const CURRENT_KEY = "lwsb.current";
 const BOOK_KEY = "lwsb.book";
 const RULESET_KEY = "lwsb.ruleset";
 const ROSTER_KEY = "lwsb.roster";
 const TEAM_SCORE_KEY = "lwsb.teamScore";
+const MATCHES_KEY = "lwsb.matches";
+const NEXT_DUAL_KEY = "lwsb.nextDual";
+const DELETE_PASSWORD_KEY = "lwsb.deletePassword";
 
 export function loadCurrent(): Bout | null {
   const bout = readJson<Bout>(CURRENT_KEY);
@@ -68,6 +73,31 @@ export function loadRoster(): RosterState {
 
 export function saveRoster(roster: RosterState): void {
   localStorage.setItem(ROSTER_KEY, JSON.stringify(roster));
+}
+
+export function loadSavedMatches(): SavedMatch[] {
+  return normalizeSavedMatches(readJson<unknown>(MATCHES_KEY));
+}
+
+export function saveSavedMatches(matches: SavedMatch[]): void {
+  localStorage.setItem(MATCHES_KEY, JSON.stringify(matches));
+}
+
+export function loadNextDualPending(): boolean {
+  return localStorage.getItem(NEXT_DUAL_KEY) === "1";
+}
+
+export function saveNextDualPending(pending: boolean): void {
+  if (pending) localStorage.setItem(NEXT_DUAL_KEY, "1");
+  else localStorage.removeItem(NEXT_DUAL_KEY);
+}
+
+export function loadDeletePassword(): DeletePasswordRecord | null {
+  return normalizePasswordRecord(readJson<unknown>(DELETE_PASSWORD_KEY));
+}
+
+export function saveDeletePassword(record: DeletePasswordRecord): void {
+  localStorage.setItem(DELETE_PASSWORD_KEY, JSON.stringify(record));
 }
 
 function readJson<T>(key: string): T | null {
