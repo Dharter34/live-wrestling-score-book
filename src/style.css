@@ -584,6 +584,11 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; padding: 4
   font-weight: 700;
 }
 
+.dual-card { display: grid; gap: 10px; }
+.dual-card > p { margin: 0; }
+.open-weights { color: var(--amber); font-weight: 700; }
+.delete-error { margin: 0; color: #fecaca; font-weight: 700; }
+
 @media (min-width: 800px) {
   .score { font-size: 92px; }
   .clock { font-size: 52px; }
