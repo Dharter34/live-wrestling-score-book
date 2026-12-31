@@ -267,6 +267,7 @@ export function mount(root: HTMLElement): void {
     bout = null;
     undo = [];
     sheet = null;
+    liveTab = "score";
     clearPendingTaps();
     choiceChooser = null;
     choiceDeferred = false;
