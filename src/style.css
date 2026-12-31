@@ -436,6 +436,96 @@ td.note { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; padding: 4
   background: #1f1608;
 }
 
+.live-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.live-tab[aria-selected="true"] {
+  background: #f4f1ea;
+  color: #111;
+  border-color: #f4f1ea;
+}
+
+.cautions {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.cautions > p { margin: 0; }
+.cautions .kicker { margin: 0; }
+
+.cautions-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.cautions-side {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.cautions-side.green { border-color: #166534; }
+.cautions-side.red { border-color: #991b1b; }
+
+.cautions-name { font-size: 18px; font-weight: 800; }
+.cautions-count {
+  font-size: 22px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.cautions-next { margin: 0; font-weight: 700; }
+.caution-slots {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.caution-slot {
+  min-height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.caution-slot.used {
+  background: #1f1608;
+  border-color: var(--amber);
+  color: var(--amber);
+}
+.caution-slot.open { color: var(--muted); }
+
+.cautions-btn {
+  min-height: 58px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.cautions-btn small {
+  display: block;
+  font-size: 12px;
+  opacity: 0.8;
+  font-weight: 700;
+}
+.cautions-btn.green { background: #0d1f14; border-color: #166534; color: #bbf7d0; }
+.cautions-btn.red { background: #220d0d; border-color: #991b1b; color: #fecaca; }
+
+@media (min-width: 800px) {
+  .cautions-grid { grid-template-columns: 1fr 1fr; }
+}
+
 @media (min-width: 800px) {
   .medical-grid { grid-template-columns: 1fr 1fr; }
 }

@@ -20,6 +20,8 @@ import {
   recordPin,
   toBookEntry,
   scoreCaution,
+  cautionStatus,
+  periodNotation,
   scoreMove,
   nearFallChoices,
   scoreNearFall,
@@ -223,6 +225,36 @@ describe("folkstyle scoring", () => {
     match = scoreCaution(match, "green", 2_100);
     match = scoreCaution(match, "green", 2_200);
     assert.deepEqual(scores(match), { green: 0, red: 1 });
+  });
+
+  it("awards no points for the first two cautions, then 1 for each later caution", () => {
+    let match = bout();
+    match = scoreCaution(match, "green", 2_000);
+    assert.deepEqual(scores(match), { green: 0, red: 0 });
+    assert.equal(match.actions[0]?.notation, "C");
+    assert.equal(cautionStatus(match, "green").firstWarningUsed, true);
+    assert.equal(cautionStatus(match, "green").secondWarningUsed, false);
+    assert.equal(cautionStatus(match, "green").next, "warning");
+    match = scoreCaution(match, "green", 2_100);
+    assert.deepEqual(scores(match), { green: 0, red: 0 });
+    assert.equal(match.actions[1]?.notation, "C");
+    assert.equal(cautionStatus(match, "green").secondWarningUsed, true);
+    assert.equal(cautionStatus(match, "green").next, "penalty");
+    match = scoreCaution(match, "green", 2_200);
+    assert.deepEqual(scores(match), { green: 0, red: 1 });
+    assert.equal(match.actions[2]?.notation, "C1");
+    assert.equal(match.cautions.green, 3);
+    match = scoreCaution(match, "green", 2_300);
+    assert.deepEqual(scores(match), { green: 0, red: 2 });
+    assert.equal(match.actions[3]?.notation, "C1");
+    assert.equal(match.actions[3]?.points, 1);
+    match = scoreCaution(match, "red", 2_400);
+    assert.deepEqual(scores(match), { green: 0, red: 2 });
+    assert.equal(match.cautions.red, 1);
+    assert.equal(match.actions[4]?.notation, "C");
+    assert.equal(cautionStatus(match, "red").next, "warning");
+    assert.equal(periodNotation(match, "green", "p1"), "C C C1 C1");
+    assert.equal(periodNotation(match, "red", "p1"), "C");
   });
 
   it("awards college riding time at the end of regulation", () => {

@@ -5,6 +5,7 @@ import {
   canAwardPin,
   canScoreMove,
   canScoreNearFall,
+  cautionStatus,
   confirmPending,
   controlLabel,
   actionsForCell,
@@ -200,6 +201,7 @@ export function mount(root: HTMLElement): void {
   let period2DesignatedChooser: Side | null = null;
   /** Wrestler who chose the start of the first ride-out; the other wrestler chooses the second. */
   let rideout1Chooser: Side | null = null;
+  let liveTab: "score" | "cautions" = "score";
   let pendingTaps: { side: Side; count: number } | null = null;
   let tapTimer = 0;
   let raf = 0;
@@ -240,6 +242,7 @@ export function mount(root: HTMLElement): void {
     bout = null;
     undo = [];
     sheet = null;
+    liveTab = "score";
     clearPendingTaps();
     choiceChooser = null;
     choiceDeferred = false;
@@ -264,6 +267,7 @@ export function mount(root: HTMLElement): void {
     bout = null;
     undo = [];
     sheet = null;
+    liveTab = "score";
     clearPendingTaps();
     choiceChooser = null;
     choiceDeferred = false;
@@ -363,6 +367,7 @@ export function mount(root: HTMLElement): void {
       view = "detail";
       undo = [];
       detailUndo = [];
+      liveTab = "score";
     }
     persist();
     render();
@@ -1562,26 +1567,31 @@ export function mount(root: HTMLElement): void {
     }));
     wrap.append(controls);
     wrap.append(renderMedicalPanel(live));
+    wrap.append(renderLiveTabs());
 
-    const pads = document.createElement("div");
-    pads.className = "pads";
-    pads.append(renderPad(live, "green"));
-    pads.append(renderPad(live, "red"));
-    wrap.append(pads);
+    if (liveTab === "cautions") {
+      wrap.append(renderCautionsPanel(live));
+    } else {
+      const pads = document.createElement("div");
+      pads.className = "pads";
+      pads.append(renderPad(live, "green"));
+      pads.append(renderPad(live, "red"));
+      wrap.append(pads);
 
-    const pos = document.createElement("div");
-    pos.className = "pos";
-    if (periodChoiceSheetAvailable(period)) {
-      pos.append(button("Wrestler's choice", "", () => {
-        flushPendingTaps(false);
-        openChoiceSheet();
-        render();
-      }));
+      const pos = document.createElement("div");
+      pos.className = "pos";
+      if (periodChoiceSheetAvailable(period)) {
+        pos.append(button("Wrestler's choice", "", () => {
+          flushPendingTaps(false);
+          openChoiceSheet();
+          render();
+        }));
+      }
+      pos.append(posButton("Neutral", "neutral", live.position));
+      pos.append(posButton("Green top", "green", live.position));
+      pos.append(posButton("Red top", "red", live.position));
+      wrap.append(pos);
     }
-    pos.append(posButton("Neutral", "neutral", live.position));
-    pos.append(posButton("Green top", "green", live.position));
-    pos.append(posButton("Red top", "red", live.position));
-    wrap.append(pos);
 
     wrap.append(renderSheetTable(live));
     wrap.append(button("Match actions", "block", () => {
@@ -1649,6 +1659,84 @@ export function mount(root: HTMLElement): void {
       });
     });
     return panel;
+  };
+
+  const renderLiveTabs = () => {
+    const tabs = document.createElement("div");
+    tabs.className = "live-tabs";
+    tabs.setAttribute("role", "tablist");
+    tabs.dataset.liveTabs = "true";
+    const addTab = (id: "score" | "cautions", label: string) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn live-tab";
+      btn.dataset.liveTab = id;
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", liveTab === id ? "true" : "false");
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        flushPendingTaps(false);
+        liveTab = id;
+        render();
+      });
+      tabs.append(btn);
+    };
+    addTab("score", "Score");
+    addTab("cautions", "Cautions");
+    return tabs;
+  };
+
+  const recordCaution = (side: Side) => {
+    flushPendingTaps(false);
+    if (bout) commit(scoreCaution(bout, side, now()));
+  };
+
+  const renderCautionsPanel = (live: Bout) => {
+    const panel = document.createElement("section");
+    panel.className = "cautions";
+    panel.dataset.cautionsPanel = "true";
+    panel.setAttribute("role", "tabpanel");
+    panel.innerHTML = `
+      <p class="kicker">Cautions</p>
+      <p class="muted">The first two cautions for each wrestler are warnings. Every later caution awards 1 point to the opponent.</p>
+      <div class="cautions-grid">
+        ${cautionSideHtml(live, "green")}
+        ${cautionSideHtml(live, "red")}
+      </div>
+    `;
+    panel.querySelectorAll("[data-caution-record]").forEach((node) => {
+      node.addEventListener("click", () => {
+        const side = (node as HTMLElement).dataset.side === "red" ? "red" : "green";
+        recordCaution(side);
+      });
+    });
+    return panel;
+  };
+
+  const cautionSideHtml = (live: Bout, side: Side) => {
+    const name = side === "green" ? live.green.name : live.red.name;
+    const status = cautionStatus(live, side);
+    const nextLabel =
+      status.next === "warning"
+        ? "Next caution: warning, no point"
+        : "Next caution: 1 point to the opponent";
+    const slot = (used: boolean, label: string) =>
+      `<span class="caution-slot ${used ? "used" : "open"}" data-caution-warning="${label}">${used ? `${label} used` : `${label} open`}</span>`;
+    return `
+      <div class="cautions-side ${side}" data-cautions-side="${side}">
+        <div class="cautions-name ${side}-text">${esc(name)}</div>
+        <div class="cautions-count" data-caution-count="${side}">${status.count} caution${status.count === 1 ? "" : "s"}</div>
+        <div class="caution-slots">
+          ${slot(status.firstWarningUsed, "Warning 1")}
+          ${slot(status.secondWarningUsed, "Warning 2")}
+        </div>
+        <p class="cautions-next" data-caution-next="${side}">${nextLabel}</p>
+        <button type="button" class="btn cautions-btn ${side}" data-caution-record data-side="${side}">
+          Record caution
+          <small>${status.next === "warning" ? "warning, no point" : "1 pt next"}</small>
+        </button>
+      </div>
+    `;
   };
 
   const medicalRow = (live: Bout, side: Side) => {
@@ -1726,8 +1814,7 @@ export function mount(root: HTMLElement): void {
       render();
     });
     add("Caution", cautionHint(live, side), () => {
-      flushPendingTaps(false);
-      if (bout) commit(scoreCaution(bout, side, now()));
+      recordCaution(side);
     });
     add("Pin", "fall", () => {
       flushPendingTaps(false);
@@ -2487,7 +2574,7 @@ function stallHint(bout: Bout, side: Side): string {
 }
 
 function cautionHint(bout: Bout, side: Side): string {
-  return bout.cautions[side] < 2 ? "no point" : "1 pt next";
+  return cautionStatus(bout, side).next === "warning" ? "no point" : "1 pt next";
 }
 
 function ridingText(bout: Bout): string {
