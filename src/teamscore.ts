@@ -96,6 +96,18 @@ export function removeBoutTeamPoints(entries: TeamScoreEntry[], boutId: string):
   return entries.filter((item) => !(item.kind === "bout" && item.boutId === boutId));
 }
 
+/** Drop one finished bout from the session book and take back the team points it awarded. */
+export function deleteBoutFromBook(
+  book: BookEntry[],
+  teamScore: TeamScoreEntry[],
+  boutId: string,
+): { book: BookEntry[]; teamScore: TeamScoreEntry[] } {
+  return {
+    book: book.filter((item) => item.id !== boutId),
+    teamScore: removeBoutTeamPoints(teamScore, boutId),
+  };
+}
+
 /** Re-award dual-meet points after a finished bout's result is corrected. */
 export function replaceBoutTeamPoints(
   entries: TeamScoreEntry[],

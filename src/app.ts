@@ -95,8 +95,8 @@ import {
   addTeamDeduction,
   awardTeamPointsForBout,
   parseDeductionPoints,
+  deleteBoutFromBook,
   reconcileTeamScore,
-  removeBoutTeamPoints,
   replaceBoutTeamPoints,
   removeTeamScoreEntry,
   teamTotals,
@@ -212,6 +212,14 @@ export function mount(root: HTMLElement): void {
     saveCurrent(bout && bout.status === "live" ? bout : null);
     saveBook(book);
     saveTeamScore(teamScore);
+  };
+
+  const removeFinishedBout = (boutId: string) => {
+    const next = deleteBoutFromBook(book, teamScore, boutId);
+    book = next.book;
+    teamScore = next.teamScore;
+    if (detailId === boutId) detailId = null;
+    persist();
   };
 
   const clearPendingTaps = () => {
@@ -551,11 +559,15 @@ export function mount(root: HTMLElement): void {
   };
 
   const bookButton = (entry: BookEntry) => {
-    const item = document.createElement("button");
+    const item = document.createElement("div");
     item.className = "book-item";
-    item.type = "button";
+    item.dataset.bookId = entry.id;
     const winner = entry.winner === "green" ? entry.green.name : entry.red.name;
-    item.innerHTML = `
+    const boutLabel = `${entry.weight} · ${entry.green.name} vs ${entry.red.name}`;
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "book-open";
+    open.innerHTML = `
       <span>
         <b>${esc(entry.weight)} · ${esc(entry.green.name)} vs ${esc(entry.red.name)}</b>
         <span class="muted">${esc(winner)} wins · ${esc(entry.resultLabel)}</span>
@@ -563,13 +575,28 @@ export function mount(root: HTMLElement): void {
       </span>
       <span class="pill">${esc(rulesetLabel(entry.ruleset))}</span>
     `;
-    item.addEventListener("click", () => {
+    open.addEventListener("click", () => {
       detailId = entry.id;
       view = "detail";
       sheet = null;
       detailUndo = [];
       render();
     });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn danger book-delete";
+    remove.dataset.deleteBout = entry.id;
+    remove.textContent = "Delete";
+    remove.setAttribute("aria-label", `Delete ${boutLabel}`);
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!window.confirm(`Delete ${boutLabel} from the session scorebook?`)) return;
+      removeFinishedBout(entry.id);
+      view = "home";
+      sheet = null;
+      render();
+    });
+    item.append(open, remove);
     return item;
   };
 
@@ -1353,9 +1380,7 @@ export function mount(root: HTMLElement): void {
     );
     wrap.append(button("Delete from book", "danger block", () => {
       if (!window.confirm("Delete this bout from the session scorebook?")) return;
-      book = book.filter((item) => item.id !== entry.id);
-      teamScore = removeBoutTeamPoints(teamScore, entry.id);
-      persist();
+      removeFinishedBout(entry.id);
       view = "home";
       sheet = null;
       detailUndo = [];

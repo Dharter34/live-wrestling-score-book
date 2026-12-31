@@ -293,11 +293,28 @@ button {
   border-radius: 14px;
   padding: 12px;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
 }
-.book-item > span:first-child { min-width: 0; flex: 1; }
-.book-item b { display: block; }
-.book-item .muted { display: block; }
+.book-open {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: space-between;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.book-open > span:first-child { min-width: 0; flex: 1; }
+.book-open b { display: block; }
+.book-open .muted { display: block; }
+.book-delete {
+  flex: none;
+  min-height: 44px;
+  padding: 0 12px;
+}
 .pill {
   flex: none;
   white-space: nowrap;

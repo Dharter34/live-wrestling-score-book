@@ -31,4 +31,6 @@ On the live bout screen, Space starts and pauses the period clock. Left arrow sc
 
 Finished bouts stay in this browser's scorebook. There is no account and no server sync.
 
+Each finished bout on the session scorebook list has a Delete control. Confirming removes that bout from the book, drops the team points it awarded, and leaves it out of the scouting report and later CSV or print exports. The bout detail page still has Delete from book, with the same confirmation. Deleting one bout does not clear the rest of the session book.
+
 Dual-meet team points use the two roster team names. A finished bout awards 3 for a decision, 4 for a major decision, 5 for a technical fall, and 6 for a fall, forfeit, default, or disqualification. Violations can deduct team points without changing the bout score. Team-score entries stay with the session and appear in CSV and printable exports.

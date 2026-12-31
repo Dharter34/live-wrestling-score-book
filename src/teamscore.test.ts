@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   addTeamDeduction,
   awardTeamPointsForBout,
+  deleteBoutFromBook,
   parseDeductionPoints,
   reconcileTeamScore,
   removeBoutTeamPoints,
@@ -11,6 +12,8 @@ import {
   teamPointsForWin,
   teamTotals,
 } from "./teamscore.ts";
+import { bookToCsv, bookToPlainText } from "./export.ts";
+import { buildScoutingReport } from "./scouting.ts";
 import type { BookEntry, WinType } from "./rules.ts";
 
 const TEAMS: [string, string] = ["Sample Valley HS", "Example City HS"];
@@ -89,6 +92,51 @@ describe("dual-meet team points", () => {
     entries = removeBoutTeamPoints(entries, "drop");
     assert.deepEqual(teamTotals(entries), [3, 0]);
     assert.equal(entries.some((item) => item.boutId === "drop"), false);
+  });
+
+  it("deletes one finished bout from the book and takes back its team points", () => {
+    const keep = bookEntry({
+      id: "keep",
+      winType: "decision",
+      green: { name: "Alex Rivera", team: TEAMS[0] },
+      red: { name: "Morgan Blake", team: TEAMS[1] },
+    });
+    const drop = bookEntry({
+      id: "drop",
+      winType: "fall",
+      winner: "red",
+      greenScore: 0,
+      redScore: 0,
+      green: { name: "Taylor Brooks", team: TEAMS[0] },
+      red: { name: "Drew Miller", team: TEAMS[1] },
+      resultLabel: "Fall",
+    });
+    let teamScore = awardTeamPointsForBout([], keep, TEAMS);
+    teamScore = awardTeamPointsForBout(teamScore, drop, TEAMS);
+    const deducted = addTeamDeduction(teamScore, { id: "bench", teamIndex: 0, points: 1, note: "bench" });
+    assert.ok(deducted);
+    const next = deleteBoutFromBook([keep, drop], deducted, "drop");
+    assert.deepEqual(
+      next.book.map((item) => item.id),
+      ["keep"],
+    );
+    assert.equal(next.teamScore.some((item) => item.boutId === "drop"), false);
+    assert.equal(next.teamScore.some((item) => item.id === "bench"), true);
+    assert.deepEqual(teamTotals(next.teamScore), [2, 0]);
+
+    const report = buildScoutingReport(next.book);
+    assert.equal(report.boutCount, 1);
+    assert.equal(report.wrestlers.some((row) => row.name === "Drew Miller"), false);
+    assert.equal(report.wrestlers.some((row) => row.name === "Alex Rivera"), true);
+
+    const csv = bookToCsv(next.book, { teamNames: TEAMS, entries: next.teamScore });
+    assert.match(csv, /Alex Rivera/);
+    assert.doesNotMatch(csv, /Drew Miller/);
+    assert.doesNotMatch(csv, /Taylor Brooks/);
+    const summary = bookToPlainText(next.book, { teamNames: TEAMS, entries: next.teamScore });
+    assert.match(summary, /Alex Rivera/);
+    assert.doesNotMatch(summary, /Drew Miller/);
+    assert.match(summary, /1 bout/);
   });
 
   it("lowers the team score for a violation without changing bout scores", () => {
