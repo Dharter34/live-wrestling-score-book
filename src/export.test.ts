@@ -33,7 +33,7 @@ describe("export", () => {
     const csv = bookToCsv(sample);
     assert.match(csv, /^Date\/Time,Ruleset,Weight/);
     assert.match(csv, /Alex Green/);
-    assert.match(csv, /Major Decision/);
+    assert.match(csv, /Major Decision · MD/);
     assert.match(csv, /P1 G:2t R:—/);
   });
 
@@ -105,22 +105,68 @@ describe("export", () => {
       ...sample[0]!,
       id: "fall-1",
       winType: "fall",
-      resultLabel: "Fall 2:14",
+      resultLabel: "Fall · F 2:14",
       fallTimeMs: 134_000,
+      endTimeMs: 134_000,
       greenScore: 3,
       redScore: 0,
     };
     const csv = bookToCsv([fall]);
     const text = bookToPlainText([fall]);
-    assert.match(csv, /Fall 2:14/);
-    assert.match(text, /Fall 2:14/);
+    assert.match(csv, /F 2:14/);
+    assert.match(text, /F 2:14/);
     const older: BookEntry = {
       ...sample[0]!,
       id: "old-fall",
       winType: "fall",
       resultLabel: "Fall",
     };
-    assert.match(bookToCsv([older]), /,Fall,/);
-    assert.match(bookToPlainText([older]), /wins · Fall/);
+    assert.match(bookToCsv([older]), /,Fall · F,/);
+    assert.match(bookToPlainText([older]), /wins · Fall · F/);
+  });
+
+  it("includes choices, sequence, and referee verification in exports", () => {
+    const entry: BookEntry = {
+      ...sample[0]!,
+      choices: [
+        {
+          periodId: "p2",
+          diskWinner: "green",
+          deferred: true,
+          chooser: "red",
+          selected: "top",
+          wording: "Green defers · Red takes top",
+        },
+      ],
+      actions: [
+        {
+          id: "td",
+          periodId: "p1",
+          clockMs: 120_000,
+          actor: "green",
+          beneficiary: "green",
+          kind: "takedown",
+          points: 3,
+          notation: "T3",
+          label: "Takedown",
+        },
+      ],
+    };
+    const csv = bookToCsv([entry], {
+      teamNames: ["North", "South"],
+      entries: [],
+      referee: { name: "Pat Referee", verified: true, verifiedAt: "2026-12-31T18:05:00.000Z" },
+    });
+    const text = bookToPlainText([entry], {
+      teamNames: ["North", "South"],
+      entries: [],
+      referee: { name: "Pat Referee", verified: false },
+    });
+    assert.match(csv, /Green defers · Red takes top/);
+    assert.match(csv, /G:\(T3\)/);
+    assert.match(csv, /Pat Referee,Verified/);
+    assert.match(text, /Choices: P2 Green defers · Red takes top/);
+    assert.match(text, /Sequence: G:\(T3\)/);
+    assert.match(text, /Status: Unsigned/);
   });
 });

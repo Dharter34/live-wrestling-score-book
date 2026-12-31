@@ -1,5 +1,5 @@
-import type { BookEntry, WinType } from "./rules.ts";
-import { resultLabel } from "./rules.ts";
+import type { BookEntry, ScoreAction, WinType } from "./rules.ts";
+import { coachMisconductCount, resultLabel, teamPointsForCoachCall, uctCount } from "./rules.ts";
 
 export type TeamIndex = 0 | 1;
 
@@ -12,6 +12,7 @@ export interface TeamScoreEntry {
   points: number;
   label: string;
   boutId?: string;
+  actionId?: string;
   boutLabel?: string;
   resultLabel?: string;
   note?: string;
@@ -96,6 +97,10 @@ export function removeBoutTeamPoints(entries: TeamScoreEntry[], boutId: string):
   return entries.filter((item) => !(item.kind === "bout" && item.boutId === boutId));
 }
 
+export function removeBoutLinkedEntries(entries: TeamScoreEntry[], boutId: string): TeamScoreEntry[] {
+  return entries.filter((item) => item.boutId !== boutId);
+}
+
 /** Drop one finished bout from the session book and take back the team points it awarded. */
 export function deleteBoutFromBook(
   book: BookEntry[],
@@ -104,7 +109,7 @@ export function deleteBoutFromBook(
 ): { book: BookEntry[]; teamScore: TeamScoreEntry[] } {
   return {
     book: book.filter((item) => item.id !== boutId),
-    teamScore: removeBoutTeamPoints(teamScore, boutId),
+    teamScore: removeBoutLinkedEntries(teamScore, boutId),
   };
 }
 
@@ -133,6 +138,8 @@ export function addTeamDeduction(
     note?: string;
     recordedAt?: string;
     id?: string;
+    boutId?: string;
+    actionId?: string;
   },
 ): TeamScoreEntry[] | null {
   const points = parseDeductionPoints(input.points);
@@ -146,13 +153,102 @@ export function addTeamDeduction(
     points: -points,
     label: note ? `Violation · ${note} · −${points}` : `Violation · −${points}`,
     note: note || undefined,
+    boutId: input.boutId,
+    actionId: input.actionId,
     recordedAt: input.recordedAt ?? new Date().toISOString(),
   };
   return [...entries, entry];
 }
 
+export function syncActionTeamDeductions(
+  entries: TeamScoreEntry[],
+  input: {
+    boutId: string;
+    actionId: string;
+    teamIndex: TeamIndex | null;
+    points: number;
+    note: string;
+  },
+): TeamScoreEntry[] {
+  const without = entries.filter((item) => !(item.kind === "deduction" && item.actionId === input.actionId));
+  if (input.teamIndex == null || input.points <= 0) return without;
+  return (
+    addTeamDeduction(without, {
+      id: `action-${input.actionId}`,
+      teamIndex: input.teamIndex,
+      points: input.points,
+      note: input.note,
+      boutId: input.boutId,
+      actionId: input.actionId,
+    }) ?? without
+  );
+}
+
+export function teamIndexForWrestler(
+  wrestlerTeam: string,
+  teamNames: [string, string],
+  fallback: TeamIndex,
+): TeamIndex | null {
+  const name = wrestlerTeam.trim().toLowerCase();
+  if (!name) return fallback;
+  if (teamNames[0].trim() && name === teamNames[0].trim().toLowerCase()) return 0;
+  if (teamNames[1].trim() && name === teamNames[1].trim().toLowerCase()) return 1;
+  if (!teamNames[0].trim() && !teamNames[1].trim()) return fallback;
+  return fallback;
+}
+
 export function removeTeamScoreEntry(entries: TeamScoreEntry[], id: string): TeamScoreEntry[] {
   return entries.filter((item) => item.id !== id);
+}
+
+export function deductionForAction(
+  action: ScoreAction,
+  priorActions: ScoreAction[],
+): { points: number; note: string } | null {
+  if (action.kind === "dq" && (action.detail === "flagrant" || action.notation === "FMC" || action.label === "Flagrant misconduct")) {
+    return { points: 3, note: "FMC" };
+  }
+  if (action.kind !== "misconduct") return null;
+  if (action.detail === "cmw") return null;
+  if (action.detail === "cm") {
+    const prior = coachMisconductCount(priorActions, action.actor).penalties;
+    const points = teamPointsForCoachCall("cm", prior);
+    return { points, note: prior >= 1 ? "CM · coach removed" : "CM" };
+  }
+  if (action.detail === "uct") {
+    const prior = uctCount(priorActions, action.actor);
+    const points = teamPointsForCoachCall("uct", prior);
+    return { points, note: prior >= 1 ? "UCT · removed" : "UCT" };
+  }
+  return null;
+}
+
+export function rebuildBoutActionDeductions(
+  entries: TeamScoreEntry[],
+  bout: { id: string; green: { team: string; name: string }; red: { team: string; name: string }; actions: ScoreAction[] },
+  teamNames: [string, string],
+): TeamScoreEntry[] {
+  let next = entries.filter((item) => !(item.kind === "deduction" && item.boutId === bout.id && item.actionId));
+  const seen: ScoreAction[] = [];
+  for (const action of bout.actions) {
+    const call = deductionForAction(action, seen);
+    seen.push(action);
+    if (!call) continue;
+    const wrestler = action.actor === "green" ? bout.green : bout.red;
+    const fallback: TeamIndex = action.actor === "green" ? 0 : 1;
+    const teamIndex = teamIndexForWrestler(wrestler.team, teamNames, fallback);
+    if (teamIndex == null) continue;
+    next =
+      addTeamDeduction(next, {
+        id: `action-${action.id}`,
+        teamIndex,
+        points: call.points,
+        note: `${call.note} · ${wrestler.name || (action.actor === "green" ? "Green" : "Red")}`,
+        boutId: bout.id,
+        actionId: action.id,
+      }) ?? next;
+  }
+  return next;
 }
 
 export function teamTotals(entries: TeamScoreEntry[]): [number, number] {
@@ -193,6 +289,7 @@ export function normalizeTeamScore(raw: unknown): TeamScoreEntry[] {
       points: row.points,
       label: typeof row.label === "string" ? row.label : row.kind === "deduction" ? "Violation" : "Bout",
       boutId: typeof row.boutId === "string" ? row.boutId : undefined,
+      actionId: typeof row.actionId === "string" ? row.actionId : undefined,
       boutLabel: typeof row.boutLabel === "string" ? row.boutLabel : undefined,
       resultLabel: typeof row.resultLabel === "string" ? row.resultLabel : undefined,
       note: typeof row.note === "string" ? row.note : undefined,

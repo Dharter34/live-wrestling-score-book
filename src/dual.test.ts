@@ -99,6 +99,29 @@ describe("finish dual", () => {
     assert.equal(saved.match.finishedAt, "2026-12-31T18:00:00.000Z");
   });
 
+  it("stores referee verification on a saved match", () => {
+    const book = [bookEntry({ id: "a", weight: "106", winType: "decision" })];
+    const saved = finishDual([], {
+      id: "ref-dual",
+      teamNames: TEAMS,
+      ruleset: "nfhs",
+      book,
+      teamScore: awardTeamPointsForBout([], book[0]!, TEAMS),
+      referee: { name: "Pat Referee", verified: true, verifiedAt: "2026-12-31T18:05:00.000Z" },
+    });
+    assert.equal(saved.match.referee?.name, "Pat Referee");
+    assert.equal(saved.match.referee?.verified, true);
+    const unsigned = finishDual([], {
+      id: "unsigned-dual",
+      teamNames: TEAMS,
+      ruleset: "nfhs",
+      book,
+      teamScore: awardTeamPointsForBout([], book[0]!, TEAMS),
+      referee: { name: "", verified: false },
+    });
+    assert.equal(unsigned.match.referee?.verified, false);
+  });
+
   it("clearing the session leaves the saved match", () => {
     const book = [bookEntry({ id: "keep", weight: "157", winType: "major" })];
     const teamScore = awardTeamPointsForBout([], book[0]!, TEAMS);

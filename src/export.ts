@@ -1,9 +1,17 @@
-import { bookResultLabel, rulesetLabel, type BookEntry } from "./rules.ts";
+import {
+  bookResultLabel,
+  chronologicalSequence,
+  formatChoices,
+  rulesetLabel,
+  type BookEntry,
+} from "./rules.ts";
 import { teamTotals, type TeamScoreEntry } from "./teamscore.ts";
+import type { RefereeVerification } from "./dual.ts";
 
 export interface TeamScoreExport {
   teamNames: [string, string];
   entries: TeamScoreEntry[];
+  referee?: RefereeVerification;
 }
 
 const CSV_HEADERS = [
@@ -65,7 +73,13 @@ export function bookToCsv(entries: BookEntry[], teamScore?: TeamScoreExport): st
         entry.redScore,
         winnerName(entry),
         bookResultLabel(entry),
-        formatEntryPeriodNotation(entry),
+        [
+          formatEntryPeriodNotation(entry),
+          formatChoices(entry.choices),
+          chronologicalSequence(entry.actions),
+        ]
+          .filter(Boolean)
+          .join(" | "),
       ]
         .map(csvCell)
         .join(","),
@@ -85,6 +99,20 @@ export function bookToCsv(entries: BookEntry[], teamScore?: TeamScoreExport): st
           item.boutLabel ?? item.note ?? item.label,
           item.resultLabel ?? (item.kind === "deduction" ? "Violation" : ""),
           item.points,
+        ]
+          .map(csvCell)
+          .join(","),
+      );
+    }
+    if (teamScore.referee) {
+      lines.push("");
+      lines.push(["Referee", "Name", "Status", "Time"].map(csvCell).join(","));
+      lines.push(
+        [
+          "Referee",
+          teamScore.referee.name,
+          teamScore.referee.verified ? "Verified" : "Unsigned",
+          teamScore.referee.verifiedAt ?? "",
         ]
           .map(csvCell)
           .join(","),
@@ -111,6 +139,10 @@ export function bookToPlainText(entries: BookEntry[], teamScore?: TeamScoreExpor
     );
     const notation = formatEntryPeriodNotation(entry);
     if (notation) lines.push(`   Notation: ${notation}`);
+    const choices = formatChoices(entry.choices);
+    if (choices) lines.push(`   Choices: ${choices}`);
+    const sequence = chronologicalSequence(entry.actions);
+    if (sequence) lines.push(`   Sequence: ${sequence}`);
     lines.push("");
   });
   if (teamScore) {
@@ -134,6 +166,14 @@ export function bookToPlainText(entries: BookEntry[], teamScore?: TeamScoreExpor
       }
       lines.push("");
     }
+  }
+  if (teamScore?.referee) {
+    const ref = teamScore.referee;
+    lines.push("Referee verification");
+    lines.push(`  Referee: ${ref.name.trim() || "—"}`);
+    lines.push(`  Status: ${ref.verified ? "Verified" : "Unsigned"}`);
+    if (ref.verifiedAt) lines.push(`  Time: ${formatDateTime(ref.verifiedAt)}`);
+    lines.push("");
   }
   return lines.join("\n");
 }

@@ -20,11 +20,20 @@ import {
   leader,
   medicalClockLabel,
   bookResultLabel,
+  uiResultLabel,
+  chronologicalSequence,
+  firstPointActionIds,
+  formatChoices,
+  recordDefault,
+  recordInjuryChoice,
+  recordPeriodChoice,
+  scoreCoachCall,
+  startMedicalClock,
+  ultimateTiebreakChooser,
   nearFallChoices,
   otherSide,
   periodNotation,
   positionChoiceLabel,
-  positionFromChoice,
   recordPin,
   reviseBookAction,
   reviseBoutAction,
@@ -38,7 +47,6 @@ import {
   scores,
   setPosition,
   setRunning,
-  startMedicalClock,
   stopMedicalClock,
   syncBout,
   toBookEntry,
@@ -118,6 +126,7 @@ import {
   missingWeights,
   removeSavedMatch,
   sessionRuleset,
+  type RefereeVerification,
   type SavedMatch,
 } from "./dual.ts";
 import {
@@ -130,6 +139,7 @@ import {
   awardTeamPointsForBout,
   parseDeductionPoints,
   deleteBoutFromBook,
+  rebuildBoutActionDeductions,
   reconcileTeamScore,
   replaceBoutTeamPoints,
   removeTeamScoreEntry,
@@ -158,7 +168,9 @@ type Sheet =
   | { kind: "penalty"; side: Side }
   | { kind: "end" }
   | { kind: "choice" }
+  | { kind: "injury-choice"; chooser: Side }
   | { kind: "forfeit" }
+  | { kind: "verify" }
   | { kind: "cell"; source: "live" | "detail"; side: Side; periodId: string }
   | null;
 
@@ -211,11 +223,14 @@ export function mount(root: HTMLElement): void {
   let weightsAdd = "";
   let rosterCustomWeight = "";
   let choiceChooser: Side | null = null;
+  let choiceDiskWinner: Side | null = null;
   let choiceDeferred = false;
   /** Wrestler designated to have period-2 choice (before any defer); period 3 goes to the other. */
   let period2DesignatedChooser: Side | null = null;
   /** Wrestler who chose the start of the first ride-out; the other wrestler chooses the second. */
   let rideout1Chooser: Side | null = null;
+  let tb1Chooser: Side | null = null;
+  let verifyDraft: RefereeVerification = { name: "", verified: false };
   let liveTab: "score" | "cautions" = "score";
   let pendingTaps: { side: Side; count: number } | null = null;
   let tapTimer = 0;
@@ -227,6 +242,7 @@ export function mount(root: HTMLElement): void {
   const openChoiceSheet = () => {
     sheet = { kind: "choice" };
     choiceDeferred = false;
+    choiceDiskWinner = null;
     if (!bout) {
       choiceChooser = null;
       return;
@@ -236,11 +252,17 @@ export function mount(root: HTMLElement): void {
       choiceChooser = otherSide(period2DesignatedChooser);
     } else if (period.id === "ro2" && rideout1Chooser) {
       choiceChooser = otherSide(rideout1Chooser);
+    } else if ((period.id === "tb1-2" || period.short === "TB2") && tb1Chooser) {
+      choiceChooser = otherSide(tb1Chooser);
+    } else if (period.kind === "ultimate") {
+      choiceChooser = ultimateTiebreakChooser(bout);
+      choiceDiskWinner = choiceChooser;
     } else if (period.id === "p2" || period.kind === "tiebreak" || period.kind === "rideout") {
       choiceChooser = null;
     } else {
       choiceChooser = null;
     }
+    if (choiceChooser) choiceDiskWinner = choiceChooser;
   };
 
   const returnLiveToSetup = () => {
@@ -279,6 +301,7 @@ export function mount(root: HTMLElement): void {
   const currentRuleset = () => sessionRuleset(book, loadRuleset());
 
   const clearLiveBout = () => {
+    if (bout) teamScore = teamScore.filter((item) => item.boutId !== bout?.id);
     bout = null;
     undo = [];
     sheet = null;
@@ -373,11 +396,13 @@ export function mount(root: HTMLElement): void {
   const commit = (next: Bout, remember = true) => {
     if (remember && bout) undo.push(structuredClone(bout));
     bout = next;
+    syncBoutDeductions(bout);
     if (bout.status === "finished" && bout.result) {
       const entry = toBookEntry(bout);
       book = [entry, ...book.filter((item) => item.id !== entry.id)];
       roster = loadRoster();
       teamScore = awardTeamPointsForBout(teamScore, entry, roster.teamNames);
+      teamScore = rebuildBoutActionDeductions(teamScore, entry, roster.teamNames);
       detailId = entry.id;
       view = "detail";
       undo = [];
@@ -386,6 +411,11 @@ export function mount(root: HTMLElement): void {
     }
     persist();
     render();
+  };
+
+  const syncBoutDeductions = (live: Bout) => {
+    roster = loadRoster();
+    teamScore = rebuildBoutActionDeductions(teamScore, live, roster.teamNames);
   };
 
   const now = () => Date.now();
@@ -441,6 +471,7 @@ export function mount(root: HTMLElement): void {
     root.append(shell);
     if (sheet?.kind === "cell") root.append(renderCellSheet());
     else if (sheet?.kind === "forfeit") root.append(renderSheet(createBout(draftBout())));
+    else if (sheet?.kind === "verify") root.append(renderVerifySheet());
     else if (sheet && bout) root.append(renderSheet(bout));
     if (deleteGate) root.append(renderDeleteGate());
   };
@@ -470,6 +501,7 @@ export function mount(root: HTMLElement): void {
       render();
     });
     wrap.append(renderTeamScoreCard());
+    wrap.append(renderWeightTeamScore());
     wrap.append(start);
     wrap.append(button("Wrestler roster", "block", () => {
       roster = loadRoster();
@@ -573,7 +605,7 @@ export function mount(root: HTMLElement): void {
     }
     if (book.length > 0) {
       const finish = button("Finish match", "primary block", () => {
-        void finishCurrentDual();
+        void beginFinishDual();
       });
       finish.dataset.finishMatch = "true";
       card.append(finish);
@@ -592,7 +624,7 @@ export function mount(root: HTMLElement): void {
     return card;
   };
 
-  const finishCurrentDual = async () => {
+  const beginFinishDual = async () => {
     roster = loadRoster();
     syncTeamScore();
     if (book.length === 0) {
@@ -609,19 +641,28 @@ export function mount(root: HTMLElement): void {
         `These weights have not wrestled: ${open.join(", ")}. Finish the match anyway and save this dual?`,
       );
       if (!ok) return;
-    } else if (!window.confirm("Save this dual and clear the session so another match can start?")) {
-      return;
     }
+    verifyDraft = { name: "", verified: false };
+    sheet = { kind: "verify" };
+    render();
+  };
+
+  const finishCurrentDual = (referee?: RefereeVerification) => {
+    roster = loadRoster();
+    syncTeamScore();
+    const ruleset = currentRuleset();
     const saved = finishDual(matches, {
       teamNames: roster.teamNames,
       ruleset,
       book,
       teamScore,
+      referee,
     });
     matches = saved.matches;
     applySavedSession();
     nextDualPending = true;
     nextDualNames = ["", ""];
+    sheet = null;
     persist();
     view = "nextDual";
     render();
@@ -765,6 +806,7 @@ export function mount(root: HTMLElement): void {
       <p>${esc(match.ruleset === "ncaa" ? "College" : "High School")} · ${match.book.length} bout${match.book.length === 1 ? "" : "s"}</p>
     `;
     wrap.append(hero);
+    wrap.append(refereeCard(match.referee));
     const list = document.createElement("div");
     list.className = "book";
     if (match.book.length === 0) {
@@ -783,7 +825,7 @@ export function mount(root: HTMLElement): void {
         open.innerHTML = `
           <span>
             <b>${esc(entry.weight)} · ${esc(entry.green.name)} vs ${esc(entry.red.name)}</b>
-            <span class="muted">${esc(winner)} wins · ${esc(entry.resultLabel)}</span>
+            <span class="muted">${esc(winner)} wins · ${esc(uiResultLabel(entry))} · ${esc(bookResultLabel(entry))}</span>
             <span class="muted">${entry.greenScore}-${entry.redScore}</span>
           </span>
         `;
@@ -800,6 +842,22 @@ export function mount(root: HTMLElement): void {
       }
       wrap.append(list);
     }
+    const exportRow = document.createElement("div");
+    exportRow.className = "row export-row";
+    const savedExport = () => ({
+      teamNames: match.teamNames,
+      entries: match.teamScore,
+      referee: match.referee,
+    });
+    exportRow.append(
+      button("Download CSV", "block flex", () => {
+        downloadTextFile(exportFilename("csv"), bookToCsv(match.book, savedExport()), "text/csv;charset=utf-8");
+      }),
+      button("Print summary", "block flex", () => {
+        openPrintableSummary(bookToPlainText(match.book, savedExport()));
+      }),
+    );
+    wrap.append(exportRow);
     const remove = button("Delete saved match", "danger block", () => {
       beginDelete({ kind: "saved", id: match.id });
     });
@@ -1104,7 +1162,7 @@ export function mount(root: HTMLElement): void {
     open.innerHTML = `
       <span>
         <b>${esc(entry.weight)} · ${esc(entry.green.name)} vs ${esc(entry.red.name)}</b>
-        <span class="muted">${esc(winner)} wins · <span class="result-label">${esc(bookResultLabel(entry))}</span></span>
+            <span class="muted">${esc(winner)} wins · <span class="result-label">${esc(uiResultLabel(entry))} · ${esc(bookResultLabel(entry))}</span></span>
         <span class="muted">${entry.greenScore}-${entry.redScore}</span>
       </span>
       <span class="pill">${esc(rulesetLabel(entry.ruleset))}</span>
@@ -1767,6 +1825,10 @@ export function mount(root: HTMLElement): void {
     }
 
     wrap.append(renderSheetTable(live));
+    wrap.append(boutLogCard({
+      ...toPreviewEntry(live),
+    }));
+    wrap.append(renderCoachPanel(live));
     wrap.append(button("Match actions", "block", () => {
       flushPendingTaps(false);
       sheet = { kind: "end" };
@@ -1808,7 +1870,7 @@ export function mount(root: HTMLElement): void {
     panel.dataset.medical = "true";
     const active = live.medicalActive;
     panel.innerHTML = `
-      <p class="kicker">Injury & blood</p>
+      <p class="kicker">${live.ruleset === "nfhs" ? "Injury, blood & HNC" : "Injury & blood"}</p>
       ${active?.running ? `<div class="medical-active" data-medical-banner><strong>${esc(medicalActiveText(live))}</strong></div>` : ""}
       <div class="medical-grid">
         ${medicalRow(live, "green")}
@@ -1820,7 +1882,7 @@ export function mount(root: HTMLElement): void {
         if (!bout) return;
         const el = node as HTMLElement;
         const side = el.dataset.side === "red" ? "red" : "green";
-        const kind = el.dataset.kind === "blood" ? "blood" : "injury";
+        const kind = el.dataset.kind === "blood" ? "blood" : el.dataset.kind === "hnc" ? "hnc" : "injury";
         const running =
           bout.medicalActive?.running &&
           bout.medicalActive.side === side &&
@@ -1829,6 +1891,10 @@ export function mount(root: HTMLElement): void {
           ? stopMedicalClock(bout, now())
           : startMedicalClock(bout, side, kind as MedicalKind, now());
         commit(next, false);
+        if (next.pending === "injury-choice" && next.pendingSide) {
+          sheet = { kind: "injury-choice", chooser: next.pendingSide };
+          render();
+        }
       });
     });
     return panel;
@@ -1919,6 +1985,9 @@ export function mount(root: HTMLElement): void {
     const active = live.medicalActive;
     const injuryRunning = active?.running && active.side === side && active.kind === "injury";
     const bloodRunning = active?.running && active.side === side && active.kind === "blood";
+    const hnc = live.hncRemainingMs?.[side] ?? 300_000;
+    const hncRunning = active?.running && active.side === side && active.kind === "hnc";
+    const timeouts = live.injuryTimeouts?.[side] ?? 0;
     return `
       <div class="medical-side ${side}">
         <div class="medical-name ${side}-text">${esc(name)}</div>
@@ -1929,10 +1998,23 @@ export function mount(root: HTMLElement): void {
           <span class="medical-time ${blood <= 0 ? "expired" : ""} ${bloodRunning ? "live" : ""}" data-med-blood="${side}">
             ${blood <= 0 ? "Blood expired" : `${medicalClockLabel("blood", live.ruleset)} ${formatClock(blood)}`}
           </span>
+          ${
+            live.ruleset === "nfhs"
+              ? `<span class="medical-time ${hnc <= 0 ? "expired" : ""} ${hncRunning ? "live" : ""}" data-med-hnc="${side}">
+            ${live.hncUsed?.[side] && !hncRunning ? "HNC used" : hnc <= 0 ? "HNC expired" : `HNC ${formatClock(hnc)}`}
+          </span>
+          <span class="medical-time" data-med-timeouts="${side}">Injury time-outs ${timeouts}/2</span>`
+              : ""
+          }
         </div>
-        <div class="medical-actions">
+        <div class="medical-actions ${live.ruleset === "nfhs" ? "with-hnc" : ""}">
           <button type="button" class="btn medical-btn" data-med-start data-side="${side}" data-kind="injury" ${injury <= 0 ? "disabled" : ""} aria-pressed="${injuryRunning ? "true" : "false"}">${injuryRunning ? "Stop injury" : "Injury"}</button>
           <button type="button" class="btn medical-btn" data-med-start data-side="${side}" data-kind="blood" ${blood <= 0 ? "disabled" : ""} aria-pressed="${bloodRunning ? "true" : "false"}">${bloodRunning ? "Stop blood" : "Blood"}</button>
+          ${
+            live.ruleset === "nfhs"
+              ? `<button type="button" class="btn medical-btn" data-med-start data-side="${side}" data-kind="hnc" aria-pressed="${hncRunning ? "true" : "false"}">${hncRunning ? "Stop HNC" : "HNC"}</button>`
+              : ""
+          }
         </div>
       </div>
     `;
@@ -2027,12 +2109,29 @@ export function mount(root: HTMLElement): void {
           render();
         }
       }));
-    } else if (live.pending === "tech" || live.pending === "sudden" || live.pending === "dq-stall" || live.pending === "dq-chart") {
+    } else if (live.pending === "injury-choice" && live.pendingSide) {
+      row.append(button("Opponent choice", "primary", () => {
+        if (!live.pendingSide) return;
+        sheet = { kind: "injury-choice", chooser: live.pendingSide };
+        render();
+      }));
+    } else if (live.pending === "tech" || live.pending === "sudden" || live.pending === "dq-stall" || live.pending === "dq-chart" || live.pending === "default") {
       row.append(button("Confirm", "primary", () => bout && commit(confirmPending(bout, now()))));
       row.append(button("Keep wrestling", "", () => bout && commit(dismissPending(bout), false)));
     }
     banner.append(row);
     return banner;
+  };
+
+  const notationHtml = (actions: ScoreAction[], side: Side, periodId: string) => {
+    const circled = firstPointActionIds(actions);
+    const tokens = actions
+      .filter((action) => action.periodId === periodId && action.actor === side && action.notation)
+      .map((action) => {
+        const mark = esc(action.notation);
+        return circled.has(action.id) ? `<span class="first-points" data-first-points="true">${mark}</span>` : mark;
+      });
+    return tokens.join(" ") || "—";
   };
 
   const notationCell = (
@@ -2041,11 +2140,13 @@ export function mount(root: HTMLElement): void {
     periodId: string,
     notation: string,
     editable = true,
+    actions?: ScoreAction[],
   ) => {
     const cell = document.createElement("td");
     cell.className = "note";
+    const html = actions ? notationHtml(actions, side, periodId) : esc(notation || "—");
     if (!editable) {
-      cell.textContent = notation || "—";
+      cell.innerHTML = html;
       return cell;
     }
     const tap = document.createElement("button");
@@ -2054,7 +2155,7 @@ export function mount(root: HTMLElement): void {
     tap.dataset.scoreCell = "true";
     tap.dataset.side = side;
     tap.dataset.period = periodId;
-    tap.textContent = notation || "—";
+    tap.innerHTML = html;
     tap.setAttribute("aria-label", `Edit ${side} ${periodId} scoring`);
     tap.addEventListener("click", () => {
       if (source === "live") flushPendingTaps(false);
@@ -2072,6 +2173,7 @@ export function mount(root: HTMLElement): void {
     totals: { green: number; red: number },
     live?: Bout,
     editable = true,
+    entry?: BookEntry,
   ) => {
     const table = document.createElement("table");
     table.dataset.scoreTable = source;
@@ -2094,7 +2196,7 @@ export function mount(root: HTMLElement): void {
             : side === "green"
               ? period.green ?? ""
               : period.red ?? "";
-        row.append(notationCell(source, side, period.id, notation, editable));
+        row.append(notationCell(source, side, period.id, notation, editable, live?.actions ?? entry?.actions));
       }
       const pts = document.createElement("td");
       pts.textContent = String(totals[side]);
@@ -2139,7 +2241,7 @@ export function mount(root: HTMLElement): void {
         <button type="button" class="btn ghost" data-detail-undo ${!saved && detailUndo.length ? "" : "disabled"}>Undo</button>
       </header>
       <section class="hero">
-        <p class="kicker">${esc(bookResultLabel(entry))}</p>
+        <p class="kicker">${esc(uiResultLabel(entry))} · ${esc(bookResultLabel(entry))}</p>
         <h1>${esc(winner.name)}</h1>
         <div class="result-score"><span class="green-text">${entry.greenScore}</span> – <span class="red-text">${entry.redScore}</span></div>
         <p>${esc(entry.green.name)} (${esc(entry.green.team || "Green")}) vs ${esc(entry.red.name)} (${esc(entry.red.team || "Red")})</p>
@@ -2161,8 +2263,10 @@ export function mount(root: HTMLElement): void {
         { green: entry.greenScore, red: entry.redScore },
         undefined,
         !saved,
+        entry,
       ),
     );
+    wrap.append(boutLogCard(entry));
     if (!saved) {
       wrap.append(button("Delete from book", "danger block", () => {
         if (!window.confirm("Delete this bout from the session scorebook?")) return;
@@ -2240,6 +2344,7 @@ export function mount(root: HTMLElement): void {
     book = book.map((item) => (item.id === entry.id ? next : item));
     roster = loadRoster();
     teamScore = replaceBoutTeamPoints(teamScore, next, roster.teamNames);
+    teamScore = rebuildBoutActionDeductions(teamScore, next, roster.teamNames);
     sheet = null;
     persist();
     render();
@@ -2368,6 +2473,18 @@ export function mount(root: HTMLElement): void {
         choice.dataset.penalty = penalty.type;
         panel.append(choice);
       }
+    } else if (sheet?.kind === "injury-choice") {
+      const chooser = sheet.chooser;
+      panel.innerHTML = `<h2>Second injury time-out</h2><p class="muted">${esc(sideName(live, chooser))} chooses the restart position.</p>`;
+      const pick = (selected: "top" | "bottom" | "neutral") => {
+        sheet = null;
+        if (bout) commit(recordInjuryChoice(bout, chooser, selected, now()), false);
+      };
+      panel.append(button(positionChoiceLabel("top", chooser), "block", () => pick("top")));
+      panel.append(button(positionChoiceLabel("down", chooser), "block", () => pick("bottom")));
+      if (currentPeriod(live).kind === "regulation" || currentPeriod(live).kind === "sudden") {
+        panel.append(button(`${chooser === "green" ? "Green" : "Red"} selects neutral`, "block", () => pick("neutral")));
+      }
     } else if (sheet?.kind === "choice") {
       const period = currentPeriod(live);
       const allowsNeutral = period.kind === "regulation" || period.kind === "sudden";
@@ -2376,17 +2493,24 @@ export function mount(root: HTMLElement): void {
         choiceChooser == null &&
         (period.id === "p2" || period.id === "p3" || period.kind === "tiebreak" || period.kind === "rideout");
 
-      const start = (position: Position) => {
+      const persistChoice = (chooser: Side, selected: "top" | "bottom" | "neutral") => {
         if (!bout) return;
         flushPendingTaps(false);
         if (!bout) return;
+        const diskWinner = choiceDiskWinner ?? choiceChooser ?? chooser;
+        const deferred = choiceDeferred;
         sheet = null;
         choiceChooser = null;
+        choiceDiskWinner = null;
         choiceDeferred = false;
-        commit(setPosition(syncBout(bout, now()), position), false);
+        commit(recordPeriodChoice(syncBout(bout, now()), diskWinner, deferred, chooser, selected, now()), false);
+      };
+      const start = (position: Position) => {
+        const chooser = choiceChooser ?? (position === "neutral" ? "green" : position);
+        persistChoice(chooser, position === "neutral" ? "neutral" : position === chooser ? "top" : "bottom");
       };
       const startChoice = (kind: "top" | "down", side: Side) => {
-        start(positionFromChoice(kind, side));
+        persistChoice(side, kind === "top" ? "top" : "bottom");
       };
       const appendPositionChoices = (includeDown: boolean) => {
         panel.append(button(positionChoiceLabel("top", "green"), "block choice-green", () => startChoice("top", "green")));
@@ -2400,8 +2524,21 @@ export function mount(root: HTMLElement): void {
       panel.innerHTML = `<h2>${esc(period.label)}</h2>`;
 
       if (period.kind === "ultimate") {
-        panel.innerHTML += `<p class="muted">The offensive wrestler starts on top. If nobody scores, that wrestler wins by riding the period out.</p>`;
-        appendPositionChoices(false);
+        const chooser = choiceChooser;
+        panel.innerHTML += `<p class="muted">Ultimate tiebreaker. First regulation points or unsportsmanlike conduct set the choice. If nobody scores, the wrestler on top wins by ride-out.</p>`;
+        if (chooser) {
+          panel.innerHTML += `<p class="choice-heading"><strong class="${chooser}-text">${chooser === "green" ? "Green" : "Red"}</strong> has the choice</p>`;
+        }
+        appendPositionChoices(true);
+        if (chooser) {
+          panel.append(button("Defer", "block", () => {
+            if (!choiceChooser) return;
+            if (!choiceDiskWinner) choiceDiskWinner = choiceChooser;
+            choiceChooser = otherSide(choiceChooser);
+            choiceDeferred = true;
+            render();
+          }));
+        }
       } else if (period.kind === "rideout" && needsChooserPick) {
         panel.innerHTML += `<p class="muted">Tap the wrestler who chooses the starting position for this 30-second ride-out.</p>`;
         const pickChooser = (side: Side) => {
@@ -2420,8 +2557,10 @@ export function mount(root: HTMLElement): void {
         panel.innerHTML += `<p class="muted">Tap the corner that has the choice for this period.</p>`;
         const pickChooser = (side: Side) => {
           choiceChooser = side;
+          choiceDiskWinner = side;
           if (period.id === "p2") period2DesignatedChooser = side;
           if (period.id === "ro1") rideout1Chooser = side;
+          if (period.id === "tb1-1" || period.short === "TB1") tb1Chooser = side;
           render();
         };
         panel.append(button("Green", "block choice-green", () => pickChooser("green")));
@@ -2438,6 +2577,7 @@ export function mount(root: HTMLElement): void {
         if (allowsDefer && !choiceDeferred && choiceChooser) {
           panel.append(button("Defer", "block", () => {
             if (!choiceChooser) return;
+            if (!choiceDiskWinner) choiceDiskWinner = choiceChooser;
             choiceChooser = otherSide(choiceChooser);
             choiceDeferred = true;
             render();
@@ -2465,8 +2605,26 @@ export function mount(root: HTMLElement): void {
       }
       panel.append(button(`Technical fall · ${live.green.name}`, "block", () => finish("green", "tech")));
       panel.append(button(`Technical fall · ${live.red.name}`, "block", () => finish("red", "tech")));
-      panel.append(button(`Default · ${live.green.name} wins`, "block", () => finish("green", "default")));
-      panel.append(button(`Default · ${live.red.name} wins`, "block", () => finish("red", "default")));
+      panel.append(button(`Default · ${live.green.name} wins`, "block", () => {
+        sheet = null;
+        if (bout) commit(recordDefault(bout, "green", now(), live.pendingReason ?? undefined));
+      }));
+      panel.append(button(`Default · ${live.red.name} wins`, "block", () => {
+        sheet = null;
+        if (bout) commit(recordDefault(bout, "red", now(), live.pendingReason ?? undefined));
+      }));
+      if (live.injuryRemainingMs.green <= 0 || live.bloodRemainingMs.green <= 0 || live.hncRemainingMs?.green <= 0) {
+        panel.append(button(`Default · injury/blood/HNC time expired · ${live.red.name} wins`, "block", () => {
+          sheet = null;
+          if (bout) commit(recordDefault(bout, "red", now(), "Injury, blood, or HNC time expired"));
+        }));
+      }
+      if (live.injuryRemainingMs.red <= 0 || live.bloodRemainingMs.red <= 0 || live.hncRemainingMs?.red <= 0) {
+        panel.append(button(`Default · injury/blood/HNC time expired · ${live.green.name} wins`, "block", () => {
+          sheet = null;
+          if (bout) commit(recordDefault(bout, "green", now(), "Injury, blood, or HNC time expired"));
+        }));
+      }
       panel.append(button(`Disqualification · ${live.green.name} wins`, "block", () => finish("green", "dq")));
       panel.append(button(`Disqualification · ${live.red.name} wins`, "block", () => finish("red", "dq")));
       panel.append(button(`Forfeit · ${live.green.name} wins`, "block", () => finish("green", "forfeit")));
@@ -2510,6 +2668,30 @@ export function mount(root: HTMLElement): void {
     const strip = document.createElement("div");
     strip.innerHTML = teamScoreStripHtml();
     return strip.firstElementChild as HTMLElement;
+  };
+
+  const renderWeightTeamScore = () => {
+    const card = document.createElement("section");
+    card.className = "card";
+    card.dataset.weightTeamScore = "true";
+    card.innerHTML = `<p class="kicker">Team score by weight</p>`;
+    if (book.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "Finish a bout to keep the running dual score by weight class.";
+      card.append(empty);
+      return card;
+    }
+    const list = document.createElement("div");
+    list.className = "weight-score-list";
+    for (const entry of [...book].reverse()) {
+      const row = document.createElement("p");
+      row.className = "muted";
+      row.textContent = `${entry.weight} · ${entry.green.name} ${entry.greenScore}-${entry.redScore} ${entry.red.name} · ${bookResultLabel(entry)}`;
+      list.append(row);
+    }
+    card.append(list);
+    return card;
   };
 
   const renderTeamScoreCard = () => {
@@ -2622,6 +2804,119 @@ export function mount(root: HTMLElement): void {
       }));
     }
     return row;
+  };
+
+  const renderCoachPanel = (live: Bout) => {
+    const panel = document.createElement("section");
+    panel.className = "card coach-panel";
+    panel.dataset.coachPanel = "true";
+    panel.innerHTML = `<p class="kicker">Coach and team calls</p><p class="muted">CMw is a warning. CM and UCT deduct dual team points. FMC disqualifies and deducts 3 team points.</p>`;
+    const grid = document.createElement("div");
+    grid.className = "coach-grid";
+    for (const side of ["green", "red"] as const) {
+      const col = document.createElement("div");
+      col.className = `coach-side ${side}`;
+      col.innerHTML = `<div class="medical-name ${side}-text">${esc(sideName(live, side))}</div>`;
+      const add = (label: string, kind: "cmw" | "cm" | "uct") => {
+        const btn = button(label, "block", () => {
+          flushPendingTaps(false);
+          if (bout) commit(scoreCoachCall(bout, side, kind, now()));
+        });
+        btn.dataset.coachCall = kind;
+        btn.dataset.side = side;
+        col.append(btn);
+      };
+      add("CMw warning", "cmw");
+      add("CM", "cm");
+      add("UCT", "uct");
+      grid.append(col);
+    }
+    panel.append(grid);
+    return panel;
+  };
+
+  const renderVerifySheet = () => {
+    const back = document.createElement("div");
+    back.className = "sheet-back";
+    const panel = document.createElement("div");
+    panel.className = "sheet verify-sheet";
+    panel.dataset.verifySheet = "true";
+    const totals = teamTotals(teamScore);
+    roster = loadRoster();
+    panel.innerHTML = `
+      <h2>Referee verification</h2>
+      <p class="muted">Present the official book before the dual is saved. Saving without a signature is allowed if the referee is not present.</p>
+      <p><strong>${esc(roster.teamNames[0])}</strong> ${totals[0]} – ${totals[1]} <strong>${esc(roster.teamNames[1])}</strong></p>
+      <p class="muted">${esc(formatMatchDate(new Date().toISOString()))}</p>
+    `;
+    const nameField = textField("Referee name", "refereeName", verifyDraft.name, "Referee");
+    panel.append(nameField);
+    const canvas = document.createElement("canvas");
+    canvas.className = "signature-pad";
+    canvas.width = 320;
+    canvas.height = 120;
+    canvas.dataset.signaturePad = "true";
+    panel.append(canvas);
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.fillStyle = "#0c0f14";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = "#f4f1ea";
+      ctx.lineWidth = 2;
+    }
+    let drawing = false;
+    const point = (event: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    };
+    canvas.addEventListener("pointerdown", (event) => {
+      drawing = true;
+      canvas.setPointerCapture(event.pointerId);
+      const p = point(event);
+      ctx?.beginPath();
+      ctx?.moveTo(p.x, p.y);
+    });
+    canvas.addEventListener("pointermove", (event) => {
+      if (!drawing || !ctx) return;
+      const p = point(event);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    });
+    canvas.addEventListener("pointerup", () => {
+      drawing = false;
+    });
+    const readName = () => {
+      const input = nameField.querySelector("input");
+      verifyDraft.name = input?.value.trim() ?? "";
+    };
+    panel.append(button("Clear signature", "ghost block", () => {
+      if (!ctx) return;
+      ctx.fillStyle = "#0c0f14";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }));
+    panel.append(button("Verified · save dual", "primary block", () => {
+      readName();
+      finishCurrentDual({
+        name: verifyDraft.name,
+        verified: true,
+        signature: canvas.toDataURL("image/png"),
+        verifiedAt: new Date().toISOString(),
+      });
+    }));
+    panel.append(button("Save unsigned", "block", () => {
+      readName();
+      finishCurrentDual({
+        name: verifyDraft.name,
+        verified: false,
+        verifiedAt: new Date().toISOString(),
+      });
+    }));
+    panel.append(button("Cancel", "ghost block", () => {
+      sheet = null;
+      render();
+    }));
+    back.append(panel);
+    return back;
   };
 
   persist();
@@ -2759,6 +3054,12 @@ function ridingText(bout: Bout): string {
 }
 
 function pendingText(bout: Bout): string {
+  if (bout.pending === "default") {
+    return `${bout.pendingReason ?? "The bout can end by default"}. Confirm the default, or keep wrestling if the wrestler can continue.`;
+  }
+  if (bout.pending === "injury-choice" && bout.pendingSide) {
+    return `Second injury time-out. ${sideName(bout, bout.pendingSide)} has choice of position.`;
+  }
   if (bout.pending === "period" && currentPeriod(bout).kind === "ultimate") {
     return "Ultimate tiebreaker ended with no score. Put the offensive wrestler on top, then continue so the ride-out can be awarded.";
   }
@@ -2843,7 +3144,7 @@ function resultWord(bout: Bout): string {
 }
 
 function periodChoiceSheetAvailable(period: PeriodSpec): boolean {
-  return period.id === "p2" || period.id === "p3" || period.kind === "tiebreak" || period.kind === "rideout";
+  return period.id === "p2" || period.id === "p3" || period.kind === "tiebreak" || period.kind === "rideout" || period.kind === "ultimate";
 }
 
 function rosterPickIdForWrestler(roster: RosterState, name: string, team: string): string {
@@ -2851,6 +3152,50 @@ function rosterPickIdForWrestler(roster: RosterState, name: string, team: string
   if (exact) return exact.id;
   const byName = roster.wrestlers.find((w) => w.name === name);
   return byName?.id ?? "";
+}
+
+function toPreviewEntry(live: Bout): Pick<BookEntry, "actions" | "choices" | "green" | "red"> {
+  return {
+    actions: live.actions,
+    choices: live.choices,
+    green: live.green,
+    red: live.red,
+  };
+}
+
+function boutLogCard(entry: Pick<BookEntry, "actions" | "choices" | "green" | "red">): HTMLElement {
+  const card = document.createElement("section");
+  card.className = "card bout-log";
+  card.dataset.boutLog = "true";
+  const choices = formatChoices(entry.choices);
+  const sequence = chronologicalSequence(entry.actions);
+  card.innerHTML = `
+    <p class="kicker">Bout log</p>
+    <p class="muted">${choices ? esc(choices) : "No period choices recorded yet."}</p>
+    <p class="log-sequence">${sequence ? esc(sequence) : "No actions yet."}</p>
+  `;
+  return card;
+}
+
+function refereeCard(referee?: RefereeVerification): HTMLElement {
+  const card = document.createElement("section");
+  card.className = `card referee-card ${referee?.verified ? "verified" : "unsigned"}`;
+  card.dataset.refereeCard = "true";
+  if (!referee || !referee.verified) {
+    card.innerHTML = `
+      <p class="kicker">Referee verification</p>
+      <p class="unsigned-flag" data-unsigned="true">Unsigned · referee not verified</p>
+      <p class="muted">${esc(referee?.name?.trim() || "No referee name recorded.")}</p>
+    `;
+    return card;
+  }
+  card.innerHTML = `
+    <p class="kicker">Referee verification</p>
+    <p><strong>${esc(referee.name || "Referee")}</strong> verified</p>
+    <p class="muted">${esc(referee.verifiedAt ? formatMatchDate(referee.verifiedAt) : "")}</p>
+    ${referee.signature ? `<img class="signature-preview" alt="Referee signature" src="${referee.signature}" />` : ""}
+  `;
+  return card;
 }
 
 function boutToSetupDraft(bout: Bout, roster: RosterState): SetupDraft {
